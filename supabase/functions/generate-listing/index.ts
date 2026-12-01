@@ -1233,6 +1233,60 @@ IMPORTANT: Respond with ONLY valid JSON.`;
     
     generated.description_style_a = ensureAttributeBlock(generated.description_style_a, generated, sanitizedProduct);
     generated.description_style_b = ensureAttributeBlock(generated.description_style_b, generated, sanitizedProduct);
+
+    // ==========================================
+    // POST-PROCESS: Measurements typed in the camera screen always win.
+    // They arrive in raw_input_text as "Pit to pit: …", "Shoulder to waist: …",
+    // "Shoulder to cuff: …". Only the ones filled in are written.
+    // ==========================================
+    const typedMeasurements = (() => {
+      const raw = safeText(sanitizedProduct.raw_input_text);
+      const grab = (re: RegExp): string => {
+        const m = raw.match(re);
+        if (!m) return '';
+        const v = m[1].trim();
+        if (!v) return '';
+        return /^\d+(\.\d+)?$/.test(v) ? `${v} inches` : v;
+      };
+      return {
+        pit: grab(/^\s*pit\s*to\s*pit\s*:\s*(.+)$/im),
+        length: grab(/^\s*shoulder\s*to\s*waist\s*:\s*(.+)$/im),
+        sleeve: grab(/^\s*shoulder\s*to\s*(?:cuff|arm|sleeve)\s*:\s*(.+)$/im),
+      };
+    })();
+
+    const applyTypedMeasurements = (desc: string | null): string | null => {
+      if (!desc) return desc;
+      const { pit, length, sleeve } = typedMeasurements;
+      if (!pit && !length && !sleeve) return desc;
+      let lines = desc.split('\n');
+      // Drop lines we're about to replace
+      lines = lines.filter(l => {
+        if (pit && /^\s*Pit to Pit\s*:/i.test(l)) return false;
+        if (length && /^\s*(Length|Shoulder to Waist)[^:]*:/i.test(l)) return false;
+        if (sleeve && /^\s*(Sleeve|Shoulder to (Cuff|Arm))[^:]*:/i.test(l)) return false;
+        return true;
+      });
+      const newLines: string[] = [];
+      if (pit) newLines.push(`Pit to Pit: ${pit}`);
+      if (length) newLines.push(`Length (Shoulder to Waist): ${length}`);
+      if (sleeve) newLines.push(`Sleeve (Shoulder to Cuff): ${sleeve}`);
+      // Place after Label Size, else after Brand, else before the first other attribute
+      let idx = lines.findIndex(l => /^\s*Label Size\s*:/i.test(l));
+      if (idx === -1) idx = lines.findIndex(l => /^\s*Brand\s*:/i.test(l));
+      if (idx !== -1) {
+        lines.splice(idx + 1, 0, ...newLines);
+      } else {
+        const before = lines.findIndex(l => /^\s*(Material|Era|Graphic|Made In|Condition|Colour)\s*:/i.test(l));
+        if (before !== -1) lines.splice(before, 0, ...newLines);
+        else lines.push('', ...newLines);
+      }
+      return lines.join('\n');
+    };
+
+    generated.description_style_a = applyTypedMeasurements(generated.description_style_a);
+    generated.description_style_b = applyTypedMeasurements(generated.description_style_b);
+    if (typedMeasurements.pit) generated.pit_to_pit = typedMeasurements.pit;
     
     // ==========================================
     // POST-PROCESS: Append standard store footer to all descriptions

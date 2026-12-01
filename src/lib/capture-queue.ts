@@ -44,6 +44,39 @@ interface GroupRecord {
   groupIndex: number;
   closed: boolean;
   productId?: string; // set once the product exists ('none' if the group ended up empty)
+  measurements?: Measurements; // typed in the camera screen
+  measurementsDirty?: boolean; // true until written to the product
+}
+
+/** Measurements typed per item in the camera screen. Blank ones are ignored. */
+export interface Measurements {
+  pitToPit?: string;
+  shoulderToWaist?: string;
+  shoulderToCuff?: string;
+}
+
+const MEASUREMENT_LINE = /^\s*(pit\s*to\s*pit|shoulder\s*to\s*waist|shoulder\s*to\s*(cuff|arm|sleeve))\s*:.*$/i;
+
+function withUnit(v: string): string {
+  const t = v.trim();
+  return /^\d+(\.\d+)?$/.test(t) ? `${t} inches` : t;
+}
+
+export function hasMeasurements(m?: Measurements): boolean {
+  return !!m && !!((m.pitToPit || '').trim() || (m.shoulderToWaist || '').trim() || (m.shoulderToCuff || '').trim());
+}
+
+/** Lines written into the product notes, which the listing generator reads. */
+function measurementLines(m: Measurements): string[] {
+  const lines: string[] = [];
+  if ((m.pitToPit || '').trim()) lines.push(`Pit to pit: ${withUnit(m.pitToPit!)}`);
+  if ((m.shoulderToWaist || '').trim()) lines.push(`Shoulder to waist: ${withUnit(m.shoulderToWaist!)}`);
+  if ((m.shoulderToCuff || '').trim()) lines.push(`Shoulder to cuff: ${withUnit(m.shoulderToCuff!)}`);
+  return lines;
+}
+
+function sameMeasurements(a?: Measurements, b?: Measurements): boolean {
+  return JSON.stringify(a || {}) === JSON.stringify(b || {});
 }
 
 interface SessionRecord {
@@ -272,8 +305,53 @@ export async function closeCaptureGroup(sessionId: string, batchId: string, grou
   const key = `${sessionId}:${groupIndex}`;
   const existing = await get<GroupRecord>('groups', key);
   if (existing?.closed) return;
-  await put('groups', { key, sessionId, batchId, groupIndex, closed: true } as GroupRecord);
+  await put('groups', { ...(existing || {}), key, sessionId, batchId, groupIndex, closed: true } as GroupRecord);
   kickCaptureQueue();
+}
+
+/**
+ * Save the measurements typed for one item. Works before or after the item
+ * becomes a product: they're written to the product as soon as it exists.
+ */
+export async function setGroupMeasurements(
+  sessionId: string,
+  batchId: string,
+  groupIndex: number,
+  measurements: Measurements
+): Promise<void> {
+  const key = `${sessionId}:${groupIndex}`;
+  const existing = await get<GroupRecord>('groups', key);
+  if (sameMeasurements(existing?.measurements, measurements)) return;
+  await put('groups', {
+    ...(existing || { key, sessionId, batchId, groupIndex, closed: false }),
+    measurements,
+    measurementsDirty: true,
+  } as GroupRecord);
+  kickCaptureQueue();
+}
+
+async function writeMeasurementsToProduct(productId: string, m: Measurements): Promise<void> {
+  const { data: current, error: readErr } = await withTimeout(
+    supabase.from('products').select('raw_input_text').eq('id', productId).single(),
+    30000,
+    'Reading product notes'
+  );
+  if (readErr) throw readErr;
+  // Replace any earlier measurement lines, keep everything else in the notes
+  const kept = ((current?.raw_input_text as string | null) || '')
+    .split('\n')
+    .filter(l => !MEASUREMENT_LINE.test(l));
+  while (kept.length && !kept[kept.length - 1].trim()) kept.pop();
+  const lines = measurementLines(m);
+  const raw = [...kept, ...lines].join('\n').trim();
+  const update: Record<string, string> = { raw_input_text: raw };
+  if ((m.pitToPit || '').trim()) update.pit_to_pit = withUnit(m.pitToPit!);
+  const { error } = await withTimeout(
+    supabase.from('products').update(update).eq('id', productId),
+    30000,
+    'Saving measurements'
+  );
+  if (error) throw error;
 }
 
 export async function endCaptureSession(sessionId: string): Promise<void> {
@@ -306,7 +384,9 @@ export async function waitForCaptureSession(
     const shots = (await getAll<ShotRecord>('shots')).filter(s => s.sessionId === sessionId && !s.removed);
     const groups = (await getAll<GroupRecord>('groups')).filter(g => g.sessionId === sessionId);
     const pending = shots.filter(s => s.status === 'pending').length;
-    const unfinishedGroups = groups.filter(g => g.closed && !g.productId).length;
+    const unfinishedGroups = groups.filter(
+      g => (g.closed && !g.productId) || (g.measurementsDirty && g.productId && g.productId !== 'none')
+    ).length;
     const products = groups.filter(g => g.productId && g.productId !== 'none').length;
     const uploaded = shots.length - pending;
     if ((pending === 0 && unfinishedGroups === 0) || Date.now() - start > timeoutMs) {
@@ -433,16 +513,36 @@ async function processOnce(): Promise<void> {
       .sort((a, b) => a.createdAt - b.createdAt);
     if (groupShots.some(s => s.status !== 'uploaded')) continue; // still uploading
     if (groupShots.length === 0) {
-      await put('groups', { ...group, productId: 'none' });
+      const fresh = (await get<GroupRecord>('groups', group.key)) || group;
+      await put('groups', { ...fresh, productId: 'none', measurementsDirty: false });
       continue;
     }
     try {
       const productId = await createProductForShots(group.batchId, userId, groupShots.map(s => s.imageId!).filter(Boolean));
-      await put('groups', { ...group, productId });
+      const fresh = (await get<GroupRecord>('groups', group.key)) || group;
+      await put('groups', { ...fresh, productId });
       productsCreated++;
       changedBatches.add(group.batchId);
     } catch (err) {
       console.error('[capture-queue] creating product failed, will retry', err);
+      scheduleRetry(5000);
+    }
+  }
+
+  // 3b. Write typed measurements onto products (new or already created)
+  for (const group of await getAll<GroupRecord>('groups')) {
+    if (!group.measurementsDirty || !group.productId || group.productId === 'none') continue;
+    try {
+      const m = group.measurements || {};
+      await writeMeasurementsToProduct(group.productId, m);
+      const fresh = await get<GroupRecord>('groups', group.key);
+      // Only mark done if nothing was typed while we were saving
+      if (fresh && sameMeasurements(fresh.measurements, m)) {
+        await put('groups', { ...fresh, measurementsDirty: false });
+      }
+      changedBatches.add(group.batchId);
+    } catch (err) {
+      console.error('[capture-queue] saving measurements failed, will retry', err);
       scheduleRetry(5000);
     }
   }
@@ -547,7 +647,7 @@ async function cleanup(): Promise<void> {
     const sShots = shots.filter(x => x.sessionId === s.sessionId);
     const sGroups = groups.filter(g => g.sessionId === s.sessionId);
     const allUploaded = sShots.every(x => x.status === 'uploaded' && !x.removed);
-    const groupsDone = sGroups.every(g => !g.closed || !!g.productId);
+    const groupsDone = sGroups.every(g => (!g.closed || !!g.productId) && !(g.measurementsDirty && g.productId && g.productId !== 'none'));
     const finished = s.ended || Date.now() - s.startedAt > STALE_SESSION_MS;
     if (allUploaded && groupsDone && finished) {
       for (const x of sShots) await del('shots', x.id);
