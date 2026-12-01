@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 import { prefetchImageUrls } from '@/lib/storage-url';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
+import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { BatchList } from '@/components/batches/BatchList';
@@ -170,6 +171,8 @@ export default function BatchesPage() {
   const [imageGroups, setImageGroups] = useState<ImageGroup[]>([]);
   const [unassignedImages, setUnassignedImages] = useState<string[]>([]);
   const [showGroupManager, setShowGroupManager] = useState(false);
+  // Desktop: batch list collapses to a slim strip while a batch is open
+  const [batchListOpen, setBatchListOpen] = useState(true);
   const confirmingGroupingRef = useRef(false);
   const [isMatching, setIsMatching] = useState(false);
   const [matchingProgress, setMatchingProgress] = useState<MatchingProgress>({ current: 0, total: 0, currentBatch: 0, totalBatches: 0 });
@@ -242,6 +245,8 @@ export default function BatchesPage() {
 
 const handleSelectBatch = useCallback((id: string) => {
     setSelectedBatchId(id);
+    // Opening a batch tucks the batch list away so the batch gets the full width
+    setBatchListOpen(false);
     setSelectedProductIds(new Set());
     setPendingImageUrls([]);
     // Reset image groups when switching batches
@@ -2155,14 +2160,44 @@ const handleSelectBatch = useCallback((id: string) => {
 
   const selectedBatch = selectedBatchId ? batches.find(b => b.id === selectedBatchId) : null;
 
+  const batchListCollapsed = !!selectedBatch && !batchListOpen;
+
   return (
-    <AppLayout>
+    <AppLayout compact={batchListCollapsed}>
       <div className="h-full flex flex-col md:flex-row">
-        {/* Batch list sidebar - hidden on mobile when a batch is selected */}
+        {/* Desktop: slim strip to bring the batch list back */}
+        {batchListCollapsed && (
+          <button
+            type="button"
+            onClick={() => setBatchListOpen(true)}
+            title="Show batches"
+            className="hidden md:flex w-10 flex-shrink-0 flex-col items-center gap-3 pt-4 border-r border-border bg-muted/30 hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
+          >
+            <PanelLeftOpen className="w-4 h-4" />
+            <span className="text-xs font-medium [writing-mode:vertical-rl] rotate-180">Batches</span>
+          </button>
+        )}
+
+        {/* Batch list sidebar - hidden on mobile when a batch is selected,
+            collapsed on desktop while a batch is open */}
         <div className={cn(
-          "w-full md:w-72 flex-shrink-0 border-b md:border-b-0",
-          selectedBatch ? "hidden md:block" : "block"
+          "w-full md:w-72 flex-shrink-0 border-b md:border-b-0 md:border-r md:border-border",
+          selectedBatch ? "hidden" : "block",
+          selectedBatch && !batchListCollapsed && "md:block",
+          !selectedBatch && "md:block"
         )}>
+          {selectedBatch && (
+            <div className="hidden md:flex justify-end px-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setBatchListOpen(false)}
+                title="Hide batches"
+                className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-muted"
+              >
+                <PanelLeftClose className="w-4 h-4" />
+              </button>
+            </div>
+          )}
           <BatchList
             batches={batches}
             selectedBatchId={selectedBatchId}

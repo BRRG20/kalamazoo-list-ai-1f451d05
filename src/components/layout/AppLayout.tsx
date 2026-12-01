@@ -7,6 +7,8 @@ import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/sheet';
 
 interface AppLayoutProps {
   children: ReactNode;
+  /** Shrink the desktop menu to icons only, giving the page more room */
+  compact?: boolean;
 }
 
 const navItems = [
@@ -15,19 +17,25 @@ const navItems = [
   { path: '/help', label: 'Help', icon: HelpCircle },
 ];
 
-function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
+function SidebarContent({ onNavigate, compact = false }: { onNavigate?: () => void; compact?: boolean }) {
   const location = useLocation();
 
   return (
     <>
-      <div className="p-4 border-b border-sidebar-border">
-        <h1 className="font-semibold text-lg text-sidebar-foreground">
-          Kalamazoo Lister
-        </h1>
-        <p className="text-xs text-muted-foreground mt-0.5">Vintage listing made easy</p>
+      <div className={cn("border-b border-sidebar-border", compact ? "p-2 flex justify-center" : "p-4")}>
+        {compact ? (
+          <span className="font-semibold text-lg text-sidebar-foreground" title="Kalamazoo Lister">K</span>
+        ) : (
+          <>
+            <h1 className="font-semibold text-lg text-sidebar-foreground">
+              Kalamazoo Lister
+            </h1>
+            <p className="text-xs text-muted-foreground mt-0.5">Vintage listing made easy</p>
+          </>
+        )}
       </div>
       
-      <nav className="flex-1 p-3">
+      <nav className={cn("flex-1", compact ? "p-1.5" : "p-3")}>
         <ul className="space-y-1">
           {navItems.map(item => {
             const isActive = location.pathname === item.path;
@@ -38,15 +46,17 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
                 <Link
                   to={item.path}
                   onClick={onNavigate}
+                  title={compact ? item.label : undefined}
                   className={cn(
-                    "flex items-center gap-3 px-3 py-2 rounded-md text-sm font-medium transition-colors",
+                    "flex items-center gap-3 py-2 rounded-md text-sm font-medium transition-colors",
+                    compact ? "justify-center px-0" : "px-3",
                     isActive
                       ? "bg-sidebar-accent text-sidebar-accent-foreground"
                       : "text-sidebar-foreground hover:bg-sidebar-accent/50"
                   )}
                 >
                   <Icon className="w-4 h-4" />
-                  {item.label}
+                  {!compact && item.label}
                 </Link>
               </li>
             );
@@ -54,16 +64,18 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         </ul>
       </nav>
       
-      <div className="p-4 border-t border-sidebar-border">
-        <p className="text-xs text-muted-foreground">
-          Version 1.0
-        </p>
-      </div>
+      {!compact && (
+        <div className="p-4 border-t border-sidebar-border">
+          <p className="text-xs text-muted-foreground">
+            Version 1.0
+          </p>
+        </div>
+      )}
     </>
   );
 }
 
-export function AppLayout({ children }: AppLayoutProps) {
+export function AppLayout({ children, compact = false }: AppLayoutProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   return (
@@ -89,8 +101,11 @@ export function AppLayout({ children }: AppLayoutProps) {
       </div>
 
       {/* Desktop Sidebar */}
-      <aside className="hidden md:flex w-56 border-r border-border bg-sidebar flex-col flex-shrink-0">
-        <SidebarContent />
+      <aside className={cn(
+        "hidden md:flex border-r border-border bg-sidebar flex-col flex-shrink-0 transition-[width] duration-200",
+        compact ? "w-14" : "w-56"
+      )}>
+        <SidebarContent compact={compact} />
       </aside>
 
       {/* Main content */}
