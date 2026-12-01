@@ -27,7 +27,8 @@ interface ShotRecord {
   batchId: string;
   groupIndex: number;
   mime: string;
-  blob?: Blob; // dropped once uploaded, to free device space
+  blob?: Blob; // older records / in-memory fallback; dropped once uploaded
+  data?: ArrayBuffer; // raw photo bytes (phones store these reliably); dropped once uploaded
   createdAt: number;
   status: 'pending' | 'uploaded';
   removed?: boolean;
@@ -100,7 +101,18 @@ function reqToPromise<T>(req: IDBRequest<T>): Promise<T> {
   });
 }
 
-async function put(store: 'shots' | 'groups' | 'sessions', value: unknown): Promise<void> {
+// Fallback when the browser refuses IndexedDB (common on iPhone Safari, private
+// browsing, or some in-app browsers). Records kept here still upload normally;
+// they just don't survive a reload. Memory entries take priority over IndexedDB.
+type StoreName = 'shots' | 'groups' | 'sessions';
+const KEY_OF: Record<StoreName, string> = { shots: 'id', groups: 'key', sessions: 'sessionId' };
+const memory: Record<StoreName, Map<string, unknown>> = {
+  shots: new Map(),
+  groups: new Map(),
+  sessions: new Map(),
+};
+
+async function idbPut(store: StoreName, value: unknown): Promise<void> {
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(store, 'readwrite');
@@ -112,23 +124,65 @@ async function put(store: 'shots' | 'groups' | 'sessions', value: unknown): Prom
   });
 }
 
-async function get<T>(store: 'shots' | 'groups' | 'sessions', key: string): Promise<T | undefined> {
-  const db = await openDb();
-  return reqToPromise(db.transaction(store).objectStore(store).get(key)) as Promise<T | undefined>;
+async function put(store: StoreName, value: object): Promise<void> {
+  const key = (value as Record<string, unknown>)[KEY_OF[store]] as string;
+  try {
+    await idbPut(store, value);
+    memory[store].delete(key);
+  } catch (err) {
+    console.warn(`[capture-queue] device storage refused a ${store} write; keeping it in memory`, err);
+    memory[store].set(key, value);
+  }
 }
 
-async function getAll<T>(store: 'shots' | 'groups' | 'sessions'): Promise<T[]> {
-  const db = await openDb();
-  return reqToPromise(db.transaction(store).objectStore(store).getAll()) as Promise<T[]>;
+async function get<T>(store: StoreName, key: string): Promise<T | undefined> {
+  if (memory[store].has(key)) return memory[store].get(key) as T;
+  try {
+    const db = await openDb();
+    return (await reqToPromise(db.transaction(store).objectStore(store).get(key))) as T | undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-async function del(store: 'shots' | 'groups' | 'sessions', key: string): Promise<void> {
-  const db = await openDb();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(store, 'readwrite');
-    tx.objectStore(store).delete(key);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+async function getAll<T>(store: StoreName): Promise<T[]> {
+  let fromDb: T[] = [];
+  try {
+    const db = await openDb();
+    fromDb = (await reqToPromise(db.transaction(store).objectStore(store).getAll())) as T[];
+  } catch {
+    fromDb = [];
+  }
+  if (memory[store].size === 0) return fromDb;
+  const k = KEY_OF[store];
+  const merged = new Map<string, T>();
+  for (const r of fromDb) merged.set((r as Record<string, unknown>)[k] as string, r);
+  for (const [key, r] of memory[store]) merged.set(key, r as T);
+  return [...merged.values()];
+}
+
+async function del(store: StoreName, key: string): Promise<void> {
+  memory[store].delete(key);
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(store, 'readwrite');
+      tx.objectStore(store).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // nothing stored on the device to remove
+  }
+}
+
+function withTimeout<T>(p: PromiseLike<T>, ms: number, what: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`${what} timed out`)), ms);
+    Promise.resolve(p).then(
+      v => { clearTimeout(t); resolve(v); },
+      e => { clearTimeout(t); reject(e); }
+    );
   });
 }
 
@@ -176,18 +230,32 @@ export async function addCapturedShot(params: {
   groupIndex: number;
   file: Blob;
 }): Promise<void> {
-  const record: ShotRecord = {
+  const base: ShotRecord = {
     id: params.id,
     sessionId: params.sessionId,
     batchId: params.batchId,
     groupIndex: params.groupIndex,
     mime: params.file.type || 'image/jpeg',
-    blob: params.file,
     createdAt: Date.now(),
     status: 'pending',
     attempts: 0,
   };
-  await put('shots', record);
+  // Phones (iPhone Safari especially) often refuse to store camera File/Blob
+  // objects in IndexedDB, but accept the raw bytes.
+  let data: ArrayBuffer | null = null;
+  try {
+    data = await params.file.arrayBuffer();
+  } catch (err) {
+    console.warn('[capture-queue] could not read photo bytes', err);
+  }
+  try {
+    if (!data) throw new Error('no bytes');
+    await idbPut('shots', { ...base, data });
+  } catch (err) {
+    // Device storage unavailable: keep it in memory and upload it right away
+    console.warn('[capture-queue] device storage refused the photo; uploading from memory', err);
+    memory.shots.set(base.id, { ...base, blob: params.file });
+  }
   kickCaptureQueue();
 }
 
@@ -332,7 +400,7 @@ async function processOnce(): Promise<void> {
         await softDeleteImage(done.imageId);
         await del('shots', shot.id);
       } else {
-        await put('shots', { ...(latest || shot), status: 'uploaded', blob: undefined, imageId: done.imageId, url: done.url });
+        await put('shots', { ...(latest || shot), status: 'uploaded', blob: undefined, data: undefined, imageId: done.imageId, url: done.url });
       }
     } catch (err) {
       console.error('[capture-queue] upload failed, will retry', err);
@@ -399,28 +467,31 @@ function extFor(mime: string): string {
 }
 
 async function uploadShot(shot: ShotRecord, userId: string): Promise<{ imageId: string; url: string }> {
-  if (!shot.blob) throw new Error('Photo data missing on device');
+  const body = shot.blob ?? (shot.data ? new Blob([shot.data], { type: shot.mime }) : null);
+  if (!body) throw new Error('Photo data missing on device');
   // Deterministic path: retrying after a crash overwrites the same file
   const path = `${userId}/${shot.batchId}/cam-${shot.id}.${extFor(shot.mime)}`;
-  const { error: upErr } = await supabase.storage
-    .from(BUCKET)
-    .upload(path, shot.blob, { contentType: shot.mime, upsert: true });
+  const { error: upErr } = await withTimeout(
+    supabase.storage.from(BUCKET).upload(path, body, { contentType: shot.mime, upsert: true }),
+    90000,
+    'Photo upload'
+  );
   if (upErr) throw upErr;
 
   const url = supabase.storage.from(BUCKET).getPublicUrl(path).data.publicUrl;
 
   // Don't create a second row if a previous attempt already did
-  const { data: existing, error: selErr } = await supabase
-    .from('images')
-    .select('id')
-    .eq('url', url)
-    .limit(1);
+  const { data: existing, error: selErr } = await withTimeout(
+    supabase.from('images').select('id').eq('url', url).limit(1),
+    30000,
+    'Photo lookup'
+  );
   if (selErr) throw selErr;
   if (existing && existing.length > 0) {
     return { imageId: existing[0].id, url };
   }
 
-  const { data: inserted, error: insErr } = await supabase
+  const { data: inserted, error: insErr } = await withTimeout(supabase
     .from('images')
     .insert({
       product_id: null,
@@ -431,7 +502,7 @@ async function uploadShot(shot: ShotRecord, userId: string): Promise<{ imageId: 
       user_id: userId,
     })
     .select('id')
-    .single();
+    .single(), 30000, 'Saving photo record');
   if (insErr || !inserted) throw insErr || new Error('Image row not created');
   return { imageId: inserted.id, url };
 }

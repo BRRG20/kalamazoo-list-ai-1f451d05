@@ -417,7 +417,7 @@ const handleSelectBatch = useCallback((id: string) => {
 
     if (result.pending > 0) {
       toast.warning(
-        `${result.uploaded} saved, ${result.pending} still uploading. They're stored on this device and will finish automatically, even if you close the app.`,
+        `${result.uploaded} saved, ${result.pending} still uploading. They'll finish uploading to the Lister automatically.`,
         { duration: 10000 }
       );
     } else if (result.products > 0) {
@@ -716,7 +716,7 @@ const handleSelectBatch = useCallback((id: string) => {
     });
     getPendingShotCount().then(n => {
       if (n > 0) {
-        toast.info(`Finishing ${n} camera photo(s) saved on this device…`, { duration: 6000 });
+        toast.info(`Finishing ${n} camera photo(s) still uploading to the Lister…`, { duration: 6000 });
       }
       kickCaptureQueue();
     }).catch(err => console.error('[capture-queue] resume failed', err));
