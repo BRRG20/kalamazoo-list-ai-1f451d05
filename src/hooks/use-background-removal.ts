@@ -32,17 +32,25 @@ export function useBackgroundRemoval() {
     userId: string,
     batchId: string
   ): Promise<string> => {
-    // Extract base64 content (remove data:image/png;base64, prefix)
-    const base64Content = base64Data.replace(/^data:image\/\w+;base64,/, '');
-    const binaryString = atob(base64Content);
-    const bytes = new Uint8Array(binaryString.length);
-    for (let i = 0; i < binaryString.length; i++) {
-      bytes[i] = binaryString.charCodeAt(i);
+    let blob: Blob;
+    if (base64Data.startsWith('data:')) {
+      // Inline image: decode it
+      const base64Content = base64Data.replace(/^data:[^;,]+;base64,/, '');
+      const binaryString = atob(base64Content);
+      const bytes = new Uint8Array(binaryString.length);
+      for (let i = 0; i < binaryString.length; i++) {
+        bytes[i] = binaryString.charCodeAt(i);
+      }
+      blob = new Blob([bytes], { type: 'image/png' });
+    } else {
+      // The AI sometimes returns a link instead: download it and keep our own copy
+      const res = await fetch(base64Data);
+      if (!res.ok) throw new Error(`Could not download the edited image (${res.status})`);
+      blob = await res.blob();
     }
-    const blob = new Blob([bytes], { type: 'image/png' });
 
     const fileName = `bg-removed-${Date.now()}-${Math.random().toString(36).substring(7)}.png`;
-    const filePath = `${userId}/${batchId}/${fileName}`;
+    const filePath = `${userId}/${batchId || 'edits'}/${fileName}`;
 
     const { error: uploadError } = await supabase.storage
       .from('product-images')
