@@ -89,6 +89,78 @@ function garmentRules(category: GarmentCategory, label: string): string {
   }
 }
 
+/** Remove the BOTTOMS list from a styling direction (for skirts/dresses/bottoms). */
+function stripBottoms(direction: string): string {
+  const out: string[] = [];
+  let skipping = false;
+  for (const line of direction.split('\n')) {
+    if (/^BOTTOMS\b/.test(line.trim())) { skipping = true; continue; }
+    if (skipping && /^[A-Z][A-Z /&-]{2,}(\(|:)/.test(line.trim())) skipping = false;
+    if (!skipping) out.push(line);
+  }
+  return out.join('\n');
+}
+
+/** Short, blunt rule placed FIRST in the prompt. */
+function topRule(category: GarmentCategory): string {
+  if (category === 'skirt') {
+    return `#1 RULE, MORE IMPORTANT THAN ANYTHING BELOW: The input garment is a SKIRT. The model wears it as her ONLY lower-body garment. Her legs below the skirt show ONLY sheer tights (black or slightly darker nude) or bare skin. NO jeans, NO trousers, NO denim, NO leggings, NO cargos, NO shorts anywhere. A photo with jeans or trousers under or instead of the skirt is a FAILED photo.\n\n`;
+  }
+  if (category === 'dress') {
+    return `#1 RULE, MORE IMPORTANT THAN ANYTHING BELOW: The input garment is a DRESS. NO jeans, trousers, leggings or shorts under or instead of it. Legs show only sheer tights or bare skin.\n\n`;
+  }
+  if (category === 'bottoms') {
+    return `#1 RULE, MORE IMPORTANT THAN ANYTHING BELOW: The input garment is the BOTTOMS. The model wears THESE EXACT bottoms. Do not replace them or put a skirt/dress over them.\n\n`;
+  }
+  return '';
+}
+
+/**
+ * Look at the generated photo and check the lower body is right.
+ * Returns ok=true if it can't tell (never blocks on a checker error).
+ */
+async function checkOutfit(imageUrl: string, category: GarmentCategory, apiKey: string): Promise<{ ok: boolean; reason: string }> {
+  if (!['skirt', 'dress', 'bottoms'].includes(category)) return { ok: true, reason: '' };
+  try {
+    const res = await fetch('https://ai.gateway.lovable.dev/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'google/gemini-2.5-flash',
+        messages: [{
+          role: 'user',
+          content: [
+            { type: 'text', text: `Look at the person's lower body in this fashion photo. Answer ONLY with JSON:
+{"outer_lower_garment": "skirt" | "dress" | "trousers" | "jeans" | "shorts" | "leggings" | "other",
+ "legs_below_skirt_or_dress": "tights" | "bare" | "jeans" | "trousers" | "leggings" | "not_applicable"}
+"legs_below_skirt_or_dress" describes what covers the legs BELOW the hem of a skirt or dress (sheer or opaque tights count as "tights").` },
+            { type: 'image_url', image_url: { url: imageUrl } },
+          ],
+        }],
+      }),
+    });
+    if (!res.ok) return { ok: true, reason: '' };
+    const data = await res.json();
+    const text: string = data.choices?.[0]?.message?.content || '';
+    const m = text.match(/\{[\s\S]*\}/);
+    if (!m) return { ok: true, reason: '' };
+    const j = JSON.parse(m[0]);
+    const outer = String(j.outer_lower_garment || '').toLowerCase();
+    const under = String(j.legs_below_skirt_or_dress || '').toLowerCase();
+    if (category === 'skirt' || category === 'dress') {
+      if (['jeans', 'trousers', 'leggings'].includes(under)) return { ok: false, reason: `${under} were shown under the ${category}` };
+      if (['trousers', 'jeans', 'shorts', 'leggings'].includes(outer)) return { ok: false, reason: `${outer} were shown instead of the ${category}` };
+    }
+    if (category === 'bottoms' && ['skirt', 'dress'].includes(outer)) {
+      return { ok: false, reason: `a ${outer} was shown instead of the bottoms` };
+    }
+    return { ok: true, reason: '' };
+  } catch (err) {
+    console.warn('Outfit check failed to run:', err);
+    return { ok: true, reason: '' };
+  }
+}
+
 async function lookupGarment(imageUrl: string): Promise<{ category: GarmentCategory; label: string }> {
   try {
     const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
@@ -575,7 +647,8 @@ async function processModelTryOn(
   outfitStyle: string,
   apiKey: string,
   attempt: number = 1,
-  garment: { category: GarmentCategory; label: string } = { category: 'unknown', label: '' }
+  garment: { category: GarmentCategory; label: string } = { category: 'unknown', label: '' },
+  correction: string = ''
 ): Promise<string> {
   const GARMENT_BLOCK = garmentRules(garment.category, garment.label) + '\n' + REAL_OUTFIT_RULES;
   const modelData = MODEL_DESCRIPTIONS[modelId] || MODEL_DESCRIPTIONS['11111111-1111-1111-1111-111111111111'];
@@ -665,7 +738,9 @@ There are NO EXCEPTIONS to gender. Zero tolerance.
 `;
 
   if (styleOutfit) {
-    const stylingDirection = OUTFIT_STYLE_DESCRIPTIONS[outfitStyle] || OUTFIT_STYLE_DESCRIPTIONS['stylish_casual'];
+    const rawDirection = OUTFIT_STYLE_DESCRIPTIONS[outfitStyle] || OUTFIT_STYLE_DESCRIPTIONS['stylish_casual'];
+    // Skirts, dresses and bottoms: never show a list of trousers/jeans to pick from
+    const stylingDirection = ['skirt', 'dress', 'bottoms'].includes(garment.category) ? stripBottoms(rawDirection) : rawDirection;
     
     prompt = `TASK: Place this EXACT garment onto a specific fashion model AND style a complete outfit around it for e-commerce product photography.
 
@@ -788,6 +863,8 @@ If any answer is NO → regenerate before outputting.
 The input image is your ONLY reference for the garment. Copy it EXACTLY - especially all text and graphics.`;
   }
 
+  prompt = topRule(garment.category) + (correction ? `${correction}\n\n` : '') + prompt;
+
   const response = await fetch('https://ai.gateway.lovable.dev/v1/chat/completions', {
     method: 'POST',
     headers: {
@@ -852,7 +929,7 @@ The input image is your ONLY reference for the garment. Copy it EXACTLY - especi
     if (attempt < MAX_RETRIES) {
       console.log(`Retrying model try-on (attempt ${attempt + 1})...`);
       await new Promise(resolve => setTimeout(resolve, 1000));
-      return processModelTryOn(garmentImageUrl, modelId, modelReferenceUrl, poseType, fitStyle, styleOutfit, outfitStyle, apiKey, attempt + 1, garment);
+      return processModelTryOn(garmentImageUrl, modelId, modelReferenceUrl, poseType, fitStyle, styleOutfit, outfitStyle, apiKey, attempt + 1, garment, correction);
     }
     
     throw new Error('No processed image returned from AI after retries');
@@ -909,18 +986,32 @@ serve(async (req) => {
       : await lookupGarment(garmentImageUrl);
     console.log('Garment for styling:', garment);
 
-    const processedImage = await processModelTryOn(
-      garmentImageUrl, 
-      modelId, 
-      null, // modelReferenceUrl - not used yet
-      poseType, 
-      fitStyle,
-      styleOutfit,
-      outfitStyle,
-      LOVABLE_API_KEY,
-      1,
-      garment
-    );
+    // Generate, then check the lower body; regenerate (up to 2 more times) if wrong
+    let processedImage = '';
+    let correction = '';
+    let outfitCheckFailed = false;
+    let lastReason = '';
+    for (let round = 1; round <= 3; round++) {
+      processedImage = await processModelTryOn(
+        garmentImageUrl,
+        modelId,
+        null, // modelReferenceUrl - not used yet
+        poseType,
+        fitStyle,
+        styleOutfit,
+        outfitStyle,
+        LOVABLE_API_KEY,
+        1,
+        garment,
+        correction
+      );
+      const check = await checkOutfit(processedImage, garment.category, LOVABLE_API_KEY);
+      if (check.ok) { outfitCheckFailed = false; break; }
+      outfitCheckFailed = true;
+      lastReason = check.reason;
+      console.warn(`Outfit check failed (round ${round}): ${check.reason}`);
+      correction = `PREVIOUS ATTEMPT REJECTED: ${check.reason}. That is wrong. Fix it: follow the #1 RULE exactly.`;
+    }
     
     console.log('Model try-on processing complete', { styleOutfit, outfitStyle });
 
@@ -969,7 +1060,10 @@ serve(async (req) => {
     return new Response(JSON.stringify({ 
       processedImageUrl: finalImageUrl,
       success: true,
-      styled: styleOutfit
+      styled: styleOutfit,
+      garmentCategory: garment.category,
+      outfitCheckFailed,
+      outfitCheckReason: outfitCheckFailed ? lastReason : undefined
     }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
