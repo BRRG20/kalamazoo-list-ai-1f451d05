@@ -16,7 +16,7 @@ export async function storeInlineImage(url: string): Promise<string> {
   const isBase64 = !!match[2];
   const payload = match[3];
 
-  let bytes: Uint8Array;
+  let bytes: Uint8Array<ArrayBuffer>;
   if (isBase64) {
     const binary = atob(payload);
     bytes = new Uint8Array(binary.length);
