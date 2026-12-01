@@ -125,7 +125,7 @@ export function MobileCaptureInterface({
       setShotStatus(prev => new Map(prev).set(id, 'pending'));
     } catch (err) {
       console.error('[Camera] Could not save photo on device', err);
-      toast.error('Could not save a photo on this device. Keep the camera open and try Done to upload directly.');
+      toast.error('Could not save that photo. Please take it again.');
     }
   }, [batchId]);
 
@@ -187,7 +187,7 @@ export function MobileCaptureInterface({
     }
 
     setCapturedImages(prev => [...prev, ...newImages]);
-    // Save every photo on the device immediately (survives freezes/reloads)
+    // Upload every photo to the Lister straight away (a backup copy is kept on the device if possible)
     for (const img of newImages) {
       void saveShot(img.id, img.file, img.productIndex);
     }
@@ -317,7 +317,7 @@ export function MobileCaptureInterface({
       await onSessionDone?.(summary);
     } catch (error) {
       console.error('Camera capture finish failed:', error);
-      toast.error('Something went wrong finishing the capture. Your photos are saved on this device and will keep uploading.');
+      toast.error('Something went wrong finishing the capture. Your photos will keep uploading to the Lister.');
       onClose();
     } finally {
       setIsSaving(false);
@@ -389,7 +389,7 @@ export function MobileCaptureInterface({
           {capturedImages.length > 0 && (
             <p className={cn('text-[11px] flex items-center justify-center gap-1', savingCount > 0 ? 'text-amber-600' : 'text-green-600')}>
               {savingCount > 0 ? (
-                <><CloudUpload className="w-3 h-3" /> Saved on phone • uploading {savingCount}…</>
+                <><CloudUpload className="w-3 h-3" /> Uploading {savingCount} to Lister…</>
               ) : (
                 <><CheckCircle2 className="w-3 h-3" /> All {savedCount} saved</>
               )}
@@ -556,7 +556,7 @@ export function MobileCaptureInterface({
                           )}
 
                           {/* Saved / saving */}
-                          <span className="absolute bottom-1 right-1 rounded-full bg-black/60 p-0.5" title={shotStatus.get(image.id) === 'uploaded' ? 'Saved' : 'Saved on phone, uploading'}>
+                          <span className="absolute bottom-1 right-1 rounded-full bg-black/60 p-0.5" title={shotStatus.get(image.id) === 'uploaded' ? 'Saved' : 'Uploading to Lister'}>
                             {shotStatus.get(image.id) === 'uploaded'
                               ? <CheckCircle2 className="w-3 h-3 text-green-400" />
                               : <CloudUpload className="w-3 h-3 text-amber-300" />}
@@ -623,7 +623,7 @@ export function MobileCaptureInterface({
                     )}
 
                     {/* Saved / saving */}
-                    <span className="absolute bottom-2 right-2 rounded-full bg-black/60 p-1" title={shotStatus.get(image.id) === 'uploaded' ? 'Saved' : 'Saved on phone, uploading'}>
+                    <span className="absolute bottom-2 right-2 rounded-full bg-black/60 p-1" title={shotStatus.get(image.id) === 'uploaded' ? 'Saved' : 'Uploading to Lister'}>
                       {shotStatus.get(image.id) === 'uploaded'
                         ? <CheckCircle2 className="w-4 h-4 text-green-400" />
                         : <CloudUpload className="w-4 h-4 text-amber-300" />}
