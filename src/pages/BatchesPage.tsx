@@ -1151,7 +1151,7 @@ const handleSelectBatch = useCallback((id: string) => {
       // server adds the missing photos to the existing listing (no duplicate)
       const isDone = (p: Product) => (!!p.shopify_product_id || p.status === 'created_in_shopify') && !needsPhotoRepair(p);
       const alreadyUploaded = allProducts.filter(isDone);
-      const productsToCreate = allProducts.filter(p => !isDone(p));
+      let productsToCreate = allProducts.filter(p => !isDone(p));
       
       console.log(`[SHOPIFY-DEBUG] Already uploaded: ${alreadyUploaded.length}, To create: ${productsToCreate.length}`);
       if (alreadyUploaded.length > 0) {
@@ -1189,14 +1189,22 @@ const handleSelectBatch = useCallback((id: string) => {
       const invalidProducts = validationResults.filter(r => !r.validation.isValid);
       const productsWithWarnings = validationResults.filter(r => r.validation.warnings.length > 0);
       
-      // Block export if any products are missing required fields
+      // Skip only the products that can't go (e.g. no photos marked for
+      // Shopify) and upload the rest, instead of blocking everything
       if (invalidProducts.length > 0) {
-        const missingList = invalidProducts.map(r => 
-          `${r.product.sku || r.product.title || 'Product'}: ${r.validation.missingFields.join(', ')}`
+        const skippedList = invalidProducts.map(r =>
+          `${r.product.title || r.product.sku || 'Product'}: no ${r.validation.missingFields.join(', ')}`
         ).join('\n');
-        toast.error(`Cannot export ${invalidProducts.length} product(s) - missing required fields:\n${missingList}`);
-        setIsCreatingShopify(false);
-        return;
+        toast.warning(
+          `Skipped ${invalidProducts.length} product(s) with no photos marked "Include in Shopify":\n${skippedList}`,
+          { duration: 12000 }
+        );
+        const skipIds = new Set(invalidProducts.map(r => r.product.id));
+        productsToCreate = productsToCreate.filter(p => !skipIds.has(p.id));
+        if (productsToCreate.length === 0) {
+          setIsCreatingShopify(false);
+          return;
+        }
       }
       
       // Show warnings but allow export
