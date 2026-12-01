@@ -7,7 +7,7 @@ import { resolveImageUrl, storagePathFromUrl } from '@/lib/storage-url';
 
 const BUCKET = 'product-images';
 
-async function copyFile(url: string, userId: string, batchId: string): Promise<string> {
+export async function copyStoredImage(url: string, userId: string, batchId: string): Promise<string> {
   const src = storagePathFromUrl(url);
   const ext = (src?.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
   const dest = `${userId}/${batchId || 'edits'}/dup-${crypto.randomUUID()}.${ext}`;
@@ -40,7 +40,7 @@ export async function duplicateImage(imageId: string): Promise<string> {
     .single();
   if (readErr || !orig) throw new Error('Photo not found');
 
-  const newUrl = await copyFile(orig.url, user.id, orig.batch_id || '');
+  const newUrl = await copyStoredImage(orig.url, user.id, orig.batch_id || '');
 
   // Make room straight after the original
   if (orig.product_id) {
