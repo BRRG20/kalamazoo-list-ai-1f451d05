@@ -16,11 +16,18 @@ export const corsHeaders = {
  * Verify user authentication from request headers
  * Returns user info if authenticated, or error details if not
  */
-export async function verifyAuth(req: Request): Promise<AuthResult> {
+export async function verifyAuth(req: Request, opts: { allowServiceRole?: boolean } = {}): Promise<AuthResult> {
   const authHeader = req.headers.get('Authorization');
   
   if (!authHeader) {
     return { authenticated: false, error: 'Missing authorization header' };
+  }
+
+  // Trusted server-to-server call (e.g. autopilot calling generate-listing).
+  // Only our own backend holds the service role key.
+  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+  if (opts.allowServiceRole && serviceKey && authHeader === `Bearer ${serviceKey}`) {
+    return { authenticated: true, user: { id: 'service-role' } };
   }
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL');

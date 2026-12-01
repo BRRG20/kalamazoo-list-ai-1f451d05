@@ -345,7 +345,7 @@ serve(async (req) => {
 
   try {
     // Verify authentication before processing
-    const authResult = await verifyAuth(req);
+    const authResult = await verifyAuth(req, { allowServiceRole: true }); // autopilot calls this server-side
     if (!authResult.authenticated) {
       return unauthorizedResponse(authResult.error);
     }
@@ -629,15 +629,19 @@ IMPORTANT: Respond with ONLY valid JSON.`;
       });
     }
 
-    const response = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${LOVABLE_API_KEY}`,
-        "Content-Type": "application/json",
-      },
-      // Fail fast instead of hanging until the platform kills the function
-      signal: AbortSignal.timeout(90000),
-      body: JSON.stringify({
+    // Gemini 2.5 Flash "thinks" before answering, which is most of the wait.
+    // Ask for low thinking effort; if the gateway rejects that option, retry
+    // once without it so generation never breaks because of this.
+    const callGateway = (lowEffort: boolean) =>
+      fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${LOVABLE_API_KEY}`,
+          "Content-Type": "application/json",
+        },
+        // Fail fast instead of hanging until the platform kills the function
+        signal: AbortSignal.timeout(90000),
+        body: JSON.stringify({
         // Gemini 2.5 Flash: several times faster than Pro. Pro's hidden "thinking"
         // used up the 2500-token cap and returned empty/cut-off listings.
         model: "google/gemini-2.5-flash",
@@ -647,8 +651,16 @@ IMPORTANT: Respond with ONLY valid JSON.`;
           { role: "system", content: SYSTEM_PROMPT + "\n\nIMPORTANT: You MUST respond with ONLY valid JSON. No markdown, no code blocks, no explanatory text. Just the raw JSON object." },
           { role: "user", content }
         ],
-      }),
-    });
+        ...(lowEffort ? { reasoning_effort: "low" } : {}),
+        }),
+      });
+
+    let response = await callGateway(true);
+    if (response.status === 400) {
+      const reason = await response.text();
+      console.warn("[generate-listing] Gateway rejected low-effort option, retrying without it:", reason.slice(0, 300));
+      response = await callGateway(false);
+    }
 
     if (!response.ok) {
       if (response.status === 429) {
