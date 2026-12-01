@@ -121,6 +121,8 @@ interface BatchDetailProps {
   onClearFailedStatus?: (productIds: string[]) => void;
   onEditProduct: (productId: string) => void;
   onDeleteProduct: (productId: string) => void;
+  /** Duplicate a whole product */
+  onDuplicateProduct?: (productId: string) => Promise<void>;
   onToggleProductSelection: (productId: string) => void;
   onBulkSelectProducts?: (productIds: string[]) => void;
   onSelectAllProducts: () => void;
@@ -243,6 +245,7 @@ export function BatchDetail({
   onClearFailedStatus,
   onEditProduct,
   onDeleteProduct,
+  onDuplicateProduct,
   onToggleProductSelection,
   onBulkSelectProducts,
   onSelectAllProducts,
@@ -386,9 +389,9 @@ export function BatchDetail({
   }, []);
 
   const [isDownloadingListings, setIsDownloadingListings] = useState<{ done: number; total: number } | null>(null);
-  const handleDownloadListings = useCallback(async () => {
+  const handleDownloadListings = useCallback(async (all = false) => {
     const items = products
-      .filter(p => selectedProductIds.has(p.id))
+      .filter(p => all || selectedProductIds.has(p.id))
       .map(p => ({ product: p, images: productImages[p.id] || [] }));
     if (items.length === 0) return;
     setIsDownloadingListings({ done: 0, total: items.length });
@@ -1655,6 +1658,36 @@ export function BatchDetail({
               </Tooltip>
             )}
 
+            {/* Download all: every product in the batch, one zip */}
+            {products.length > 0 && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => { void handleDownloadListings(true); }}
+                    disabled={!!isDownloadingListings || imagesLoading}
+                    className="text-xs md:text-sm"
+                  >
+                    {isDownloadingListings ? (
+                      <>
+                        <Loader2 className="w-4 h-4 mr-1 md:mr-2 animate-spin" />
+                        {isDownloadingListings.done}/{isDownloadingListings.total}
+                      </>
+                    ) : (
+                      <>
+                        <FolderDown className="w-4 h-4 mr-1 md:mr-2" />
+                        Download all
+                      </>
+                    )}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  <p>One zip: a folder per product with photos in order + title, description and price files</p>
+                </TooltipContent>
+              </Tooltip>
+            )}
+
             {/* Check Shopify: mark products that are already on Shopify as Uploaded */}
             {onCheckShopify && products.length > 0 && (
               <Tooltip>
@@ -2169,7 +2202,7 @@ export function BatchDetail({
                       variant="outline"
                       size="sm"
                       type="button"
-                      onClick={handleDownloadListings}
+                      onClick={() => { void handleDownloadListings(); }}
                       disabled={!!isDownloadingListings}
                       title="Download photos in order with title, description and price files (for Vinted or any marketplace)"
                     >
@@ -2574,6 +2607,7 @@ export function BatchDetail({
                   onToggleSelect={() => onToggleProductSelection(product.id)}
                   onEdit={() => onEditProduct(product.id)}
                   onDelete={() => onDeleteProduct(product.id)}
+                  onDuplicate={onDuplicateProduct ? () => onDuplicateProduct(product.id) : undefined}
                   onDeleteImage={onDeleteImageById ? async (imageId) => {
                     await onDeleteImageById(imageId, product.id);
                     // Immediately update local state to remove the deleted image
