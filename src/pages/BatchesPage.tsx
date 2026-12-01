@@ -216,11 +216,11 @@ export default function BatchesPage() {
   // Fetch product counts for batches - only when batches change
   useEffect(() => {
     const fetchCounts = async () => {
-      const counts: Record<string, number> = {};
-      for (const batch of batches) {
-        counts[batch.id] = await getProductCount(batch.id);
-      }
-      setProductCounts(counts);
+      // Count all batches in parallel instead of one after another
+      const entries = await Promise.all(
+        batches.map(async (batch) => [batch.id, await getProductCount(batch.id)] as const)
+      );
+      setProductCounts(Object.fromEntries(entries));
     };
     if (batches.length > 0) {
       fetchCounts();
@@ -1531,7 +1531,11 @@ const handleSelectBatch = useCallback((id: string) => {
       
       const data = await response.json();
       const generated = data.generated;
-      
+      // The function returns 200 { fallback: true, error } when the AI service hiccups
+      if (!generated) {
+        throw new Error(data.error || 'AI returned no listing. Please try again.');
+      }
+
       // Update product with generated content - match the bulk flow logic
       // CRITICAL: Always overwrite fields when AI provides non-null values (regenerate mode)
       const updates: Partial<Product> = { status: 'generated' };

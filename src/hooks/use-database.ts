@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { fetchAllBatchImageRows } from '@/lib/fetch-batch-images';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import type { Batch, Product, ProductImage, Settings, ProductStatus, Department, Era, Condition } from '@/types';
@@ -842,32 +843,51 @@ export function useProducts(batchId: string | null, includeHidden: boolean = fal
         return 0;
       }
       
+      // One query for every image in the batch, instead of one query per product
+      const productIds = batchProducts.map(p => p?.id).filter(Boolean) as string[];
+      if (productIds.length === 0) return 0;
+
+      // Supabase caps each response at 1000 rows, so check products in groups
+      // and page through results. A partial read must never cause a delete.
+      const withImages = new Set<string>();
+      const ID_CHUNK = 100;
+      const PAGE = 1000;
+      for (let i = 0; i < productIds.length; i += ID_CHUNK) {
+        const idChunk = productIds.slice(i, i + ID_CHUNK);
+        for (let from = 0; ; from += PAGE) {
+          const { data: imageRows, error: imagesError } = await supabase
+            .from('images')
+            .select('product_id')
+            .in('product_id', idChunk)
+            .is('deleted_at', null)
+            .order('id', { ascending: true })
+            .range(from, from + PAGE - 1);
+
+          if (imagesError || !imageRows) {
+            console.error('Error checking images for cleanup:', imagesError);
+            return 0; // Never delete when we couldn't check
+          }
+          imageRows.forEach(r => r.product_id && withImages.add(r.product_id));
+          if (imageRows.length < PAGE) break;
+        }
+      }
+      const emptyIds = productIds.filter(id => !withImages.has(id));
+
       let deletedCount = 0;
       const deletedIds: string[] = [];
-      
-      // Check image count for every product
-      for (const product of batchProducts) {
-        if (!product || !product.id) continue;
-        
-        const { count, error: countError } = await supabase
-          .from('images')
-          .select('id', { count: 'exact', head: true })
-          .eq('product_id', product.id)
-          .is('deleted_at', null);
-        
-        if (!countError && count === 0) {
-          const { error: deleteError } = await supabase
-            .from('products')
-            .delete()
-            .eq('id', product.id);
-          
-          if (!deleteError) {
-            deletedCount++;
-            deletedIds.push(product.id);
-            console.log(`[EMPTY-CLEANUP] Deleted empty product: ${product.id}`);
-          } else {
-            console.error('Error deleting empty product:', product.id, deleteError);
-          }
+
+      if (emptyIds.length > 0) {
+        const { error: deleteError } = await supabase
+          .from('products')
+          .delete()
+          .in('id', emptyIds);
+
+        if (!deleteError) {
+          deletedCount = emptyIds.length;
+          deletedIds.push(...emptyIds);
+          console.log(`[EMPTY-CLEANUP] Deleted ${deletedCount} empty product(s)`);
+        } else {
+          console.error('Error deleting empty products:', deleteError);
         }
       }
       
@@ -1133,12 +1153,7 @@ export function useImages() {
 
   const fetchImagesForBatch = useCallback(async (batchId: string): Promise<ProductImage[]> => {
     // CRITICAL: Filter out soft-deleted images
-    const { data, error } = await supabase
-      .from('images')
-      .select('*')
-      .eq('batch_id', batchId)
-      .is('deleted_at', null)
-      .order('position', { ascending: true });
+    const { data, error } = await fetchAllBatchImageRows(batchId);
 
     if (error) {
       console.error('Error fetching batch images:', error);

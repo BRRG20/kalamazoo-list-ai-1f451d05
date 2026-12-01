@@ -492,12 +492,15 @@ export function ProductDetailPanel({
     isParsingVoiceRef.current = true;
     
     try {
-      // Call the parse-voice edge function
+      // Call the parse-voice edge function (it checks the user's login, so send the session token)
+      const { data: { session: voiceSession } } = await supabase.auth.getSession();
+      if (!voiceSession?.access_token) throw new Error('Please sign in again');
       const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/parse-voice`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY}`,
+          'Authorization': `Bearer ${voiceSession.access_token}`,
+          'apikey': import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
         },
         body: JSON.stringify({ 
           transcript: transcriptToUse,
@@ -705,11 +708,15 @@ export function ProductDetailPanel({
     try {
       const imageUrls = images.slice(0, 4).map(img => img.url);
       
+      // analyze-images checks the user's login, so send the session token
+      const { data: { session: analyzeSession } } = await supabase.auth.getSession();
+      if (!analyzeSession?.access_token) throw new Error('Please sign in again');
       const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/analyze-images`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY}`,
+          'Authorization': `Bearer ${analyzeSession.access_token}`,
+          'apikey': import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
         },
         body: JSON.stringify({ imageUrls }),
       });

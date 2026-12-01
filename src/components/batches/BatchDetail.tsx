@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
+import { fetchAllBatchImageRows } from '@/lib/fetch-batch-images';
 import { cn } from '@/lib/utils';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { useShopifyStats } from '@/hooks/use-shopify-stats';
@@ -500,12 +501,7 @@ export function BatchDetail({
 
       try {
         // SINGLE query to fetch ALL images for the batch (exclude soft-deleted)
-        const { data, error } = await supabase
-          .from('images')
-          .select('*')
-          .eq('batch_id', batch.id)
-          .is('deleted_at', null)
-          .order('position', { ascending: true });
+        const { data, error } = await fetchAllBatchImageRows(batch.id);
 
         if (cancelled) return;
 
@@ -570,12 +566,7 @@ export function BatchDetail({
 
       const fetchAllImages = async () => {
         try {
-          const { data, error } = await supabase
-            .from('images')
-            .select('*')
-            .eq('batch_id', batch.id)
-            .is('deleted_at', null)
-            .order('position', { ascending: true });
+          const { data, error } = await fetchAllBatchImageRows(batch.id);
 
           if (cancelled) return;
 
@@ -632,12 +623,7 @@ export function BatchDetail({
 
     try {
       // SINGLE query to fetch ALL images for the batch (exclude soft-deleted)
-      const { data, error } = await supabase
-        .from('images')
-        .select('*')
-        .eq('batch_id', requestedBatchId)
-        .is('deleted_at', null)
-        .order('position', { ascending: true });
+      const { data, error } = await fetchAllBatchImageRows(requestedBatchId);
 
       // Stale-batch guard: if the user switched batches while we were fetching,
       // discard — the new batch's own effects will load its data.

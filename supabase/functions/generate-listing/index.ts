@@ -430,7 +430,7 @@ IMPORTANT: Respond with ONLY valid JSON.`;
     const measurementChunkIndices: number[] = [];
     
     // OCR model - use best model for accuracy
-    const OCR_MODEL = "google/gemini-2.5-pro";
+    const OCR_MODEL = "google/gemini-2.5-flash"; // Flash: much faster, reliable label/sign reading
     
     // CHUNK FALLBACK MODE: Only for >9 images
     if (!useSingleCallMode) {
@@ -471,7 +471,7 @@ IMPORTANT: Respond with ONLY valid JSON.`;
             },
             body: JSON.stringify({
               model: OCR_MODEL,
-              max_tokens: 600,
+              max_tokens: 2000,
               response_format: { type: "json_object" },
               messages: [
                 { role: "user", content: chunkContent }
@@ -615,10 +615,13 @@ IMPORTANT: Respond with ONLY valid JSON.`;
         Authorization: `Bearer ${LOVABLE_API_KEY}`,
         "Content-Type": "application/json",
       },
+      // Fail fast instead of hanging until the platform kills the function
+      signal: AbortSignal.timeout(90000),
       body: JSON.stringify({
-        // Use Gemini 2.5 Pro for better OCR/vision capabilities on labels and signs
-        model: "google/gemini-2.5-pro",
-        max_tokens: 2500,
+        // Gemini 2.5 Flash: several times faster than Pro. Pro's hidden "thinking"
+        // used up the 2500-token cap and returned empty/cut-off listings.
+        model: "google/gemini-2.5-flash",
+        max_tokens: 8000,
         response_format: { type: "json_object" },
         messages: [
           { role: "system", content: SYSTEM_PROMPT + "\n\nIMPORTANT: You MUST respond with ONLY valid JSON. No markdown, no code blocks, no explanatory text. Just the raw JSON object." },
@@ -801,21 +804,12 @@ IMPORTANT: Respond with ONLY valid JSON.`;
         console.error("Failed to parse JSON after repair:", jsonString.substring(0, 500));
         console.error("Parse error:", parseError);
         
-        // Final fallback: return minimal valid response instead of failing
-        console.log("[AI] Using minimal fallback response");
-        generated = {
-          title: null,
-          description_style_a: null,
-          description_style_b: null,
-          shopify_tags: null,
-          etsy_tags: null,
-          collections_tags: null,
-          garment_type: null,
-          fit: null,
-          era: null,
-          condition: null,
-          department: null,
-        };
+        // Don't save a blank listing as "generated" - tell the app it failed
+        // so it retries once and then marks the product as an error.
+        return new Response(JSON.stringify({ error: "AI response was incomplete. Please try again.", fallback: true }), {
+          status: 200,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
       }
     }
     
