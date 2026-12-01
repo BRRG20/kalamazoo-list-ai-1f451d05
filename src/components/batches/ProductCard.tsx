@@ -485,6 +485,7 @@ function imagesEqual(a: ProductImage[] | undefined, b: ProductImage[] | undefine
     const y = b[i];
     if (x.id !== y.id) return false;
     if (x.url !== y.url) return false;
+    if ((x.thumb_url ?? null) !== (y.thumb_url ?? null)) return false;
     if (x.position !== y.position) return false;
     if (x.include_in_shopify !== y.include_in_shopify) return false;
     if (x.source !== y.source) return false;
