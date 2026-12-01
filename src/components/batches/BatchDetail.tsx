@@ -43,10 +43,12 @@ import {
   Square,
   Crop,
   Sun,
+  FolderDown,
   BadgeCheck
 } from 'lucide-react';
 import { polishMany, restoreImageRow } from '@/lib/polish-image';
 import { PolishLevelPopover } from '@/components/image-edit/PolishLevelPopover';
+import { downloadListingsForMarketplace } from '@/lib/marketplace-export';
 import { CropDialog, type CropTarget } from '@/components/image-edit/CropDialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -359,6 +361,51 @@ export function BatchDetail({
       return updated;
     });
   }, []);
+
+  // Reload one product's photos (e.g. after a duplicate)
+  const refreshProductImages = useCallback(async (productId: string) => {
+    const { data, error } = await supabase
+      .from('images')
+      .select('*')
+      .eq('product_id', productId)
+      .is('deleted_at', null)
+      .order('position', { ascending: true });
+    if (error) return;
+    setProductImages(prev => ({
+      ...prev,
+      [productId]: (data || []).map(row => ({
+        id: row.id,
+        product_id: row.product_id,
+        url: row.url,
+        thumb_url: row.thumb_url,
+        position: row.position,
+        include_in_shopify: row.include_in_shopify,
+        source: row.source as ProductImage['source'],
+      })),
+    }));
+  }, []);
+
+  const [isDownloadingListings, setIsDownloadingListings] = useState<{ done: number; total: number } | null>(null);
+  const handleDownloadListings = useCallback(async () => {
+    const items = products
+      .filter(p => selectedProductIds.has(p.id))
+      .map(p => ({ product: p, images: productImages[p.id] || [] }));
+    if (items.length === 0) return;
+    setIsDownloadingListings({ done: 0, total: items.length });
+    try {
+      const { missingImages } = await downloadListingsForMarketplace(items, (done, total) =>
+        setIsDownloadingListings({ done, total })
+      );
+      toast.success(
+        `Downloaded ${items.length} listing${items.length > 1 ? 's' : ''}` +
+          (missingImages ? ` (${missingImages} photo(s) could not be included)` : '')
+      );
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Download failed');
+    } finally {
+      setIsDownloadingListings(null);
+    }
+  }, [products, selectedProductIds, productImages]);
 
   const handleBulkPolish = useCallback(async (level: number) => {
     const items: { id: string; url: string }[] = [];
@@ -2117,6 +2164,28 @@ export function BatchDetail({
                       </Button>
                     )}
                     
+                    {/* Download for marketplaces: photos in order + title/description/price files */}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      type="button"
+                      onClick={handleDownloadListings}
+                      disabled={!!isDownloadingListings}
+                      title="Download photos in order with title, description and price files (for Vinted or any marketplace)"
+                    >
+                      {isDownloadingListings ? (
+                        <>
+                          <Loader2 className="w-4 h-4 mr-1 animate-spin" />
+                          {isDownloadingListings.done}/{isDownloadingListings.total}
+                        </>
+                      ) : (
+                        <>
+                          <FolderDown className="w-4 h-4 mr-1" />
+                          Download ({selectedProductIds.size})
+                        </>
+                      )}
+                    </Button>
+
                     {/* Crop button - steps through every photo of the selected products */}
                     <Button
                       variant="outline"
@@ -2517,6 +2586,7 @@ export function BatchDetail({
                     onMoveImageBetweenProducts?.(imageUrl, fromProductId, product.id)
                   }
                   onReorderImages={(imageIds) => onReorderProductImages?.(product.id, imageIds)}
+                  onImagesChanged={() => { void refreshProductImages(product.id); }}
                   onUpdateImageUrl={async (imageId, newUrl) => {
                     await supabase.from('images').update({ url: newUrl, thumb_url: null }).eq('id', imageId);
                     setProductImages(prev => ({

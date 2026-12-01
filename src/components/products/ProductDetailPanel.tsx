@@ -18,13 +18,14 @@ import {
   Undo2,
   Shirt,
   User
-} from 'lucide-react';
+, FolderDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { toast } from 'sonner';
+import { downloadListingsForMarketplace } from '@/lib/marketplace-export';
 import { ImageGallery } from './ImageGallery';
 import { ShopifyStatusSection } from './ShopifyStatusSection';
 import { generateListingBlock } from '@/hooks/use-database';
@@ -38,6 +39,8 @@ interface ProductDetailPanelProps {
   product: Product;
   images: ProductImage[];
   batchId: string;
+  /** Photos were added/duplicated: reload them */
+  onImagesChanged?: () => void;
   onClose: () => void;
   onSave: (updates: Partial<Product>) => void;
   onUpdateImage: (imageId: string, updates: Partial<ProductImage>) => void;
@@ -97,6 +100,7 @@ export function ProductDetailPanel({
   batchId,
   onClose,
   onSave,
+  onImagesChanged,
   onUpdateImage,
   onReorderImages,
   onDeleteImage,
@@ -906,6 +910,27 @@ export function ProductDetailPanel({
             <Button
               variant="outline"
               size="icon"
+              onClick={async () => {
+                const toastId = toast.loading('Preparing download…');
+                try {
+                  const { missingImages } = await downloadListingsForMarketplace([
+                    { product: { ...product, ...formData } as Product, images },
+                  ]);
+                  toast.success(missingImages ? `Downloaded (${missingImages} photo(s) could not be included)` : 'Downloaded photos and listing text', { id: toastId });
+                } catch (e) {
+                  toast.error(e instanceof Error ? e.message : 'Download failed', { id: toastId });
+                }
+              }}
+              className="h-10 w-10 md:h-9 md:w-auto md:px-3"
+              type="button"
+              title="Download photos in order + title, description and price files for Vinted or any marketplace"
+            >
+              <FolderDown className="w-5 h-5 md:mr-1" />
+              <span className="hidden md:inline">Download</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="icon"
               onClick={() => analyzeImages()}
               disabled={isAnalyzingImages || images.length === 0}
               className="h-10 w-10 md:h-9 md:w-auto md:px-3"
@@ -1268,6 +1293,7 @@ export function ProductDetailPanel({
               onMoveImages={onMoveImages}
               otherProducts={otherProducts}
               currentProductId={product.id}
+              onImageAdded={onImagesChanged}
             />
           </div>
 
