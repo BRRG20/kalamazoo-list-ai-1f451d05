@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef } from 'react';
+import { storeInlineImage } from '@/lib/store-inline-image';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 
@@ -100,7 +101,8 @@ export function useModelTryOn() {
       }
 
       const data = await response.json();
-      return data.processedImageUrl || null;
+      // Never save a whole image inline in the database - put it in storage
+      return data.processedImageUrl ? await storeInlineImage(data.processedImageUrl) : null;
     } catch (error) {
       console.error('Model try-on error:', error);
       toast.error('Failed to process model try-on');

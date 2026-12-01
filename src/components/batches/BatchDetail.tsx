@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
+import { storeInlineImage } from '@/lib/store-inline-image';
 import { StorageImg } from '@/components/StorageImg';
 import { fetchAllBatchImageRows } from '@/lib/fetch-batch-images';
 import { cn } from '@/lib/utils';
@@ -1120,7 +1121,8 @@ export function BatchDetail({
       }
 
       const data = await response.json();
-      const newUrl = data.processedImageUrl;
+      // Never save a whole image inline in the database - put it in storage
+      const newUrl = data.processedImageUrl ? await storeInlineImage(data.processedImageUrl) : null;
       
       if (newUrl) {
         // Update the existing model image URL in database
@@ -1428,8 +1430,16 @@ export function BatchDetail({
                     <Button
                       variant={showGroupManager ? "default" : "outline"}
                       size="sm"
-                      onClick={onToggleGroupManager}
-                      disabled={!hasGroupable}
+                      onClick={() => {
+                        // Nothing loaded yet: load this batch's photos into groups
+                        // instead of sitting disabled (users read that as "broken")
+                        if (!hasGroupable && onLoadAllImagesIntoGroups) {
+                          onLoadAllImagesIntoGroups();
+                        } else {
+                          onToggleGroupManager?.();
+                        }
+                      }}
+                      disabled={!hasGroupable && (!onLoadAllImagesIntoGroups || products.length === 0)}
                       className="text-xs md:text-sm disabled:opacity-50"
                     >
                       <Settings2 className="w-4 h-4 mr-1 md:mr-2" />
@@ -1437,7 +1447,7 @@ export function BatchDetail({
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent>
-                    <p>{hasGroupable ? 'Manually adjust image groupings before confirming' : 'Upload and auto-group images first'}</p>
+                    <p>{hasGroupable ? 'Manually adjust image groupings before confirming' : 'Load this batch\'s photos into groups to adjust them'}</p>
                   </TooltipContent>
                 </Tooltip>
               );

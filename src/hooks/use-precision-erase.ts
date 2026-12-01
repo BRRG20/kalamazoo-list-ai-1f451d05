@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { storeInlineImage } from '@/lib/store-inline-image';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 
@@ -41,7 +42,8 @@ export function usePrecisionErase(): UsePrecisionEraseReturn {
         return null;
       }
 
-      return data.processedImageUrl;
+      // Never save a whole image inline in the database - put it in storage
+      return await storeInlineImage(data.processedImageUrl);
     } catch (err) {
       console.error('Precision erase exception:', err);
       toast.error('Failed to process image');
