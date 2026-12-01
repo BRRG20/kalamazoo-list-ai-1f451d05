@@ -1,6 +1,6 @@
 import { useState, useRef } from 'react';
 import { StorageImg } from '@/components/StorageImg';
-import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ImageIcon, Trash2, GripVertical, ZoomIn, Check, ChevronsUpDown, AlertTriangle, Eraser, Loader2, Undo2, Shirt, User, RefreshCw, Download, FolderDown } from 'lucide-react';
+import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ImageIcon, Trash2, GripVertical, ZoomIn, Check, ChevronsUpDown, AlertTriangle, Eraser, Loader2, Undo2, Shirt, User, RefreshCw, Download, FolderDown, Crop } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
@@ -16,6 +16,7 @@ import type { ProductImage, Product } from '@/types';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { downloadImage, downloadAllAsZip } from '@/lib/image-download';
+import { CropDialog, type CropTarget } from '@/components/image-edit/CropDialog';
 
 interface ImageGalleryProps {
   images: ProductImage[];
@@ -63,6 +64,7 @@ export function ImageGallery({
   const [regeneratingImageId, setRegeneratingImageId] = useState<string | null>(null);
   const [deletingImages, setDeletingImages] = useState(false);
   const [isDownloadingAll, setIsDownloadingAll] = useState(false);
+  const [cropTargets, setCropTargets] = useState<CropTarget[]>([]);
   // Track original URLs for individual undo
   const originalUrlsRef = useRef<Map<string, string>>(new Map());
   
@@ -234,9 +236,9 @@ export function ImageGallery({
     if (newUrl) {
       await supabase
         .from('images')
-        .update({ url: newUrl })
+        .update({ url: newUrl, thumb_url: null })
         .eq('id', image.id);
-      onUpdateImage(image.id, { url: newUrl } as any);
+      onUpdateImage(image.id, { url: newUrl, thumb_url: null } as any);
     } else {
       // If failed, remove from undo map
       originalUrlsRef.current.delete(image.id);
@@ -256,14 +258,25 @@ export function ImageGallery({
     if (newUrl) {
       await supabase
         .from('images')
-        .update({ url: newUrl })
+        .update({ url: newUrl, thumb_url: null })
         .eq('id', image.id);
-      onUpdateImage(image.id, { url: newUrl } as any);
+      onUpdateImage(image.id, { url: newUrl, thumb_url: null } as any);
     } else {
       originalUrlsRef.current.delete(image.id);
     }
     setProcessingImageId(null);
     setProcessingType(null);
+  };
+
+  // Crop: the per-photo Undo button can also undo a crop
+  const handleCropped = (imageId: string, newUrl: string, previousUrl: string) => {
+    const stored = originalUrlsRef.current.get(imageId);
+    if (stored === newUrl) {
+      originalUrlsRef.current.delete(imageId); // back to the original
+    } else if (!stored) {
+      originalUrlsRef.current.set(imageId, previousUrl);
+    }
+    onUpdateImage(imageId, { url: newUrl, thumb_url: null } as Partial<ProductImage>);
   };
 
   const handleModelTryOn = (imageId: string) => {
@@ -386,11 +399,11 @@ export function ImageGallery({
       // Update the existing AI image with new URL
       const { error } = await supabase
         .from('images')
-        .update({ url: newUrl })
+        .update({ url: newUrl, thumb_url: null })
         .eq('id', image.id);
       
       if (!error) {
-        onUpdateImage(image.id, { url: newUrl } as any);
+        onUpdateImage(image.id, { url: newUrl, thumb_url: null } as any);
         toast.success('Model image regenerated with new style');
       } else {
         toast.error('Failed to update image');
@@ -429,11 +442,11 @@ export function ImageGallery({
     // Restore original URL for bg removal / ghost mannequin
     const { error } = await supabase
       .from('images')
-      .update({ url: originalUrl })
+      .update({ url: originalUrl, thumb_url: null })
       .eq('id', image.id);
     
     if (!error) {
-      onUpdateImage(image.id, { url: originalUrl } as any);
+      onUpdateImage(image.id, { url: originalUrl, thumb_url: null } as any);
       originalUrlsRef.current.delete(image.id);
       toast.success('Image restored to original');
     } else {
@@ -745,6 +758,20 @@ export function ImageGallery({
                           variant="ghost"
                           size="icon"
                           className="h-7 w-7"
+                          onClick={() => setCropTargets([{ id: image.id, url: image.url }])}
+                          disabled={processingImageId === image.id}
+                        >
+                          <Crop className="w-4 h-4" />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>Crop</TooltipContent>
+                    </Tooltip>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7"
                           onClick={() => handleGhostMannequin(image)}
                           disabled={isRemovingBg || isModelProcessing}
                         >
@@ -908,6 +935,14 @@ export function ImageGallery({
       </Dialog>
 
       {/* Model Try-On Dialog */}
+      <CropDialog
+        open={cropTargets.length > 0}
+        onOpenChange={o => { if (!o) setCropTargets([]); }}
+        images={cropTargets}
+        batchId={batchId}
+        onCropped={handleCropped}
+      />
+
       <ModelTryOnDialog
         open={showModelDialog}
         onOpenChange={setShowModelDialog}

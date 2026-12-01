@@ -1037,9 +1037,9 @@ export function ProductDetailPanel({
                         undoEntries.push({ imageId: img.id, originalUrl, newUrl });
                         await supabase
                           .from('images')
-                          .update({ url: newUrl })
+                          .update({ url: newUrl, thumb_url: null })
                           .eq('id', img.id);
-                        onUpdateImage(img.id, { url: newUrl } as any);
+                        onUpdateImage(img.id, { url: newUrl, thumb_url: null } as any);
                       }
                     });
                     if (undoEntries.length > 0) {
@@ -1078,9 +1078,9 @@ export function ProductDetailPanel({
                         setGhostProgress(prev => ({ ...prev, current: prev.current + 1 }));
                         await supabase
                           .from('images')
-                          .update({ url: newUrl })
+                          .update({ url: newUrl, thumb_url: null })
                           .eq('id', img.id);
-                        onUpdateImage(img.id, { url: newUrl } as any);
+                        onUpdateImage(img.id, { url: newUrl, thumb_url: null } as any);
                       }
                     });
                     if (undoEntries.length > 0) {
@@ -1114,9 +1114,9 @@ export function ProductDetailPanel({
                       for (const entry of bgUndoData) {
                         await supabase
                           .from('images')
-                          .update({ url: entry.originalUrl })
+                          .update({ url: entry.originalUrl, thumb_url: null })
                           .eq('id', entry.imageId);
-                        onUpdateImage(entry.imageId, { url: entry.originalUrl } as any);
+                        onUpdateImage(entry.imageId, { url: entry.originalUrl, thumb_url: null } as any);
                       }
                       toast.success(`Restored ${bgUndoData.length} images to original`);
                       setBgUndoData([]);
@@ -1136,9 +1136,9 @@ export function ProductDetailPanel({
                     for (const entry of ghostUndoData) {
                       await supabase
                         .from('images')
-                        .update({ url: entry.originalUrl })
+                        .update({ url: entry.originalUrl, thumb_url: null })
                         .eq('id', entry.imageId);
-                      onUpdateImage(entry.imageId, { url: entry.originalUrl } as any);
+                      onUpdateImage(entry.imageId, { url: entry.originalUrl, thumb_url: null } as any);
                     }
                     toast.success(`Restored ${ghostUndoData.length} images to original`);
                     setGhostUndoData([]);
@@ -1184,9 +1184,9 @@ export function ProductDetailPanel({
                     for (const entry of modelUndoData) {
                       await supabase
                         .from('images')
-                        .update({ url: entry.originalUrl })
+                        .update({ url: entry.originalUrl, thumb_url: null })
                         .eq('id', entry.imageId);
-                      onUpdateImage(entry.imageId, { url: entry.originalUrl } as any);
+                      onUpdateImage(entry.imageId, { url: entry.originalUrl, thumb_url: null } as any);
                     }
                     toast.success(`Restored ${modelUndoData.length} images to original`);
                     setModelUndoData([]);

@@ -1298,15 +1298,22 @@ export function useImages() {
     const dbUpdates: Record<string, any> = {};
     if (updates.position !== undefined) dbUpdates.position = updates.position;
     if (updates.include_in_shopify !== undefined) dbUpdates.include_in_shopify = updates.include_in_shopify;
+    // Edited photos (remove BG, ghost, crop, undo) swap the URL; the old thumbnail no longer applies
+    if (updates.url !== undefined) {
+      dbUpdates.url = updates.url;
+      dbUpdates.thumb_url = null;
+    }
 
-    const { error } = await supabase
-      .from('images')
-      .update(dbUpdates)
-      .eq('id', id);
-    
-    if (error) {
-      console.error('Error updating image:', error);
-      return false;
+    if (Object.keys(dbUpdates).length > 0) {
+      const { error } = await supabase
+        .from('images')
+        .update(dbUpdates)
+        .eq('id', id);
+
+      if (error) {
+        console.error('Error updating image:', error);
+        return false;
+      }
     }
     
     setImageCache(prev => ({

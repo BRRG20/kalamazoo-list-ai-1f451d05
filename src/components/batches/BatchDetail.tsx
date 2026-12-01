@@ -40,8 +40,10 @@ import {
   Shirt,
   User,
   Wand2,
-  Square
+  Square,
+  Crop
 } from 'lucide-react';
+import { CropDialog, type CropTarget } from '@/components/image-edit/CropDialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -329,6 +331,7 @@ export function BatchDetail({
   const [ghostUndoData, setGhostUndoData] = useState<Map<string, { imageId: string; originalUrl: string; newUrl: string }[]>>(new Map());
   const [modelUndoData, setModelUndoData] = useState<Map<string, { imageId: string; originalUrl: string; newUrl: string }[]>>(new Map());
   const [isGhostProcessing, setIsGhostProcessing] = useState(false);
+  const [cropTargets, setCropTargets] = useState<CropTarget[]>([]);
   const [ghostProgress, setGhostProgress] = useState({ current: 0, total: 0 });
   const [bgRemovalOptions, setBgRemovalOptions] = useState<BackgroundRemovalOptions>({ secondPass: false, shadow: 'none' });
   const [imagesPerProduct, setImagesPerProduct] = useState(settings?.default_images_per_product || 9);
@@ -786,7 +789,7 @@ export function BatchDetail({
       // Update the image URL in the database
       const { error } = await supabase
         .from('images')
-        .update({ url: newUrl })
+        .update({ url: newUrl, thumb_url: null })
         .eq('id', imgInfo.id);
       
       if (!error) {
@@ -795,7 +798,7 @@ export function BatchDetail({
           const updated = { ...prev };
           for (const productId of Object.keys(updated)) {
             updated[productId] = updated[productId].map(img =>
-              img.id === imgInfo.id ? { ...img, url: newUrl } : img
+              img.id === imgInfo.id ? { ...img, url: newUrl, thumb_url: null } : img
             );
           }
           return updated;
@@ -825,7 +828,7 @@ export function BatchDetail({
     for (const entry of undoEntries) {
       await supabase
         .from('images')
-        .update({ url: entry.originalUrl })
+        .update({ url: entry.originalUrl, thumb_url: null })
         .eq('id', entry.imageId);
     }
     
@@ -873,7 +876,7 @@ export function BatchDetail({
       
       const { error } = await supabase
         .from('images')
-        .update({ url: newUrl })
+        .update({ url: newUrl, thumb_url: null })
         .eq('id', imgInfo.id);
       
       if (!error) {
@@ -881,7 +884,7 @@ export function BatchDetail({
           const updated = { ...prev };
           for (const productId of Object.keys(updated)) {
             updated[productId] = updated[productId].map(img =>
-              img.id === imgInfo.id ? { ...img, url: newUrl } : img
+              img.id === imgInfo.id ? { ...img, url: newUrl, thumb_url: null } : img
             );
           }
           return updated;
@@ -909,7 +912,7 @@ export function BatchDetail({
     for (const entry of undoEntries) {
       await supabase
         .from('images')
-        .update({ url: entry.originalUrl })
+        .update({ url: entry.originalUrl, thumb_url: null })
         .eq('id', entry.imageId);
     }
     
@@ -1136,7 +1139,7 @@ export function BatchDetail({
         // Update the existing model image URL in database
         const { error } = await supabase
           .from('images')
-          .update({ url: newUrl })
+          .update({ url: newUrl, thumb_url: null })
           .eq('id', modelImage.id);
         
         if (!error) {
@@ -1144,7 +1147,7 @@ export function BatchDetail({
           setProductImages(prev => ({
             ...prev,
             [productId]: prev[productId].map(img => 
-              img.id === modelImage.id ? { ...img, url: newUrl } : img
+              img.id === modelImage.id ? { ...img, url: newUrl, thumb_url: null } : img
             )
           }));
           toast.success('AI model style regenerated');
@@ -2025,6 +2028,36 @@ export function BatchDetail({
                       </Button>
                     )}
                     
+                    {/* Crop button - steps through every photo of the selected products */}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      type="button"
+                      disabled={isRemovingBg || isGhostProcessing}
+                      onClick={() => {
+                        const targets: CropTarget[] = [];
+                        let n = 0;
+                        for (const product of products) {
+                          if (!selectedProductIds.has(product.id)) continue;
+                          n++;
+                          const imgs = [...(productImages[product.id] || [])].sort((a, b) => (a.position || 0) - (b.position || 0));
+                          imgs.forEach((img, i) => targets.push({
+                            id: img.id,
+                            url: img.url,
+                            label: `${product.title || product.sku || `Product ${n}`}, photo ${i + 1} of ${imgs.length}.`,
+                          }));
+                        }
+                        if (targets.length === 0) {
+                          toast.error('No photos in the selected products');
+                          return;
+                        }
+                        setCropTargets(targets);
+                      }}
+                    >
+                      <Crop className="w-4 h-4 mr-1" />
+                      Crop ({selectedProductIds.size})
+                    </Button>
+
                     {/* Ghost Mannequin button */}
                     <Tooltip>
                       <TooltipTrigger asChild>
@@ -2356,11 +2389,11 @@ export function BatchDetail({
                   }
                   onReorderImages={(imageIds) => onReorderProductImages?.(product.id, imageIds)}
                   onUpdateImageUrl={async (imageId, newUrl) => {
-                    await supabase.from('images').update({ url: newUrl }).eq('id', imageId);
+                    await supabase.from('images').update({ url: newUrl, thumb_url: null }).eq('id', imageId);
                     setProductImages(prev => ({
                       ...prev,
                       [product.id]: (prev[product.id] || []).map(img => 
-                        img.id === imageId ? { ...img, url: newUrl } : img
+                        img.id === imageId ? { ...img, url: newUrl, thumb_url: null } : img
                       )
                     }));
                   }}
@@ -2572,6 +2605,24 @@ export function BatchDetail({
           />
         </ErrorBoundary>
       )}
+
+      <CropDialog
+        open={cropTargets.length > 0}
+        onOpenChange={o => { if (!o) setCropTargets([]); }}
+        images={cropTargets}
+        batchId={batch.id}
+        onCropped={(imageId, newUrl) => {
+          setProductImages(prev => {
+            const updated = { ...prev };
+            for (const pid of Object.keys(updated)) {
+              updated[pid] = updated[pid].map(img =>
+                img.id === imageId ? { ...img, url: newUrl, thumb_url: null } : img
+              );
+            }
+            return updated;
+          });
+        }}
+      />
 
       {/* Workflow Info Dialog */}
       <Dialog open={showInfoDialog} onOpenChange={setShowInfoDialog}>
