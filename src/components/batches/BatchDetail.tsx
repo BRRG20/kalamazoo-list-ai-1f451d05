@@ -1932,8 +1932,9 @@ export function BatchDetail({
                             onClearFailedStatus(failedIds);
                           }}
                           className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+                          title="Removes the red failed mark only. Generated titles and descriptions are kept."
                         >
-                          Clear failed
+                          Dismiss failed marks
                         </Button>
                       )}
                     </>

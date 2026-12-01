@@ -6,6 +6,7 @@ import { waitForCaptureSession, subscribeCaptureQueue, getPendingShotCount, kick
 import type { CaptureSessionSummary } from '@/components/camera/MobileCaptureInterface';
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
+import { hasGeneratedContent } from '@/lib/product-status';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { BatchList } from '@/components/batches/BatchList';
 import { BatchDetail } from '@/components/batches/BatchDetail';
@@ -92,6 +93,27 @@ export default function BatchesPage() {
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
   const [showHiddenInline, setShowHiddenInline] = useState(false);
   const { products, createProduct, createProductWithImages, updateProduct, updateProductDBOnly, deleteProduct, deleteEmptyProducts, hideProduct, isMutating, acquireLock, releaseLock, refetch: refetchProducts } = useProducts(selectedBatchId, showHiddenInline);
+
+  // Repair: products that have generated text but were reset to "New" (e.g. by
+  // the old "Clear failed" button) go back to "Generated". Nothing is regenerated.
+  const repairedStatusRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const ids = products
+      .filter(p => p.status === 'new' && hasGeneratedContent(p) && !repairedStatusRef.current.has(p.id))
+      .map(p => p.id);
+    if (ids.length === 0) return;
+    ids.forEach(id => repairedStatusRef.current.add(id));
+    (async () => {
+      const { error } = await supabase.from('products').update({ status: 'generated' }).in('id', ids);
+      if (error) {
+        console.error('[repair] could not restore Generated status', error);
+        return;
+      }
+      await refetchProducts();
+      toast.success(`Restored ${ids.length} product(s) to Generated. Their titles and descriptions were kept.`);
+    })();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [products]);
   const { deletedProducts, recoverProduct, permanentlyDelete: permanentlyDeleteProduct, emptyTrash, refetch: refetchDeletedProducts } = useDeletedProducts(selectedBatchId);
   const { deletedImages, recoverImage, permanentlyDelete: permanentlyDeleteImage, emptyImageTrash, recoverAllImages, refetch: refetchDeletedImages } = useDeletedImages(selectedBatchId);
   const { hiddenProducts, unhideProduct, refetch: refetchHiddenProducts } = useHiddenProducts(selectedBatchId);
@@ -2120,11 +2142,16 @@ const handleSelectBatch = useCallback((id: string) => {
               onExcludeLast2All={handleExcludeLast2All}
               onCreateInShopify={handleShopifyUploadCheck}
               onClearFailedStatus={async (productIds) => {
-                // Reset failed products to 'new' status so they can be retried
+                // Only remove the "failed" mark. Products that already have
+                // generated text go back to Generated (never wipe their work).
                 for (const id of productIds) {
-                  await updateProduct(id, { status: 'new' });
+                  const p = products.find(x => x.id === id);
+                  await updateProduct(id, {
+                    status: p && hasGeneratedContent(p) ? 'generated' : 'new',
+                    upload_error: null,
+                  });
                 }
-                toast.success(`Cleared ${productIds.length} failed product(s) - ready for retry`);
+                toast.success(`Cleared the failed mark on ${productIds.length} product(s). Generated text kept.`);
               }}
               onEditProduct={setEditingProductId}
               onDeleteProduct={async (productId) => {

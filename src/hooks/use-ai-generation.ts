@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import type { Product } from '@/types';
 import { useAIUndo, ProductAIState } from './use-ai-undo';
 import { generateSKU } from '@/lib/sku-generator';
+import { hasGeneratedContent } from '@/lib/product-status';
 
 // Batch size options for bulk generation
 export const BATCH_SIZE_OPTIONS = [5, 10, 20] as const;
@@ -214,14 +215,16 @@ export function useAIGeneration({
       if (!response.ok) {
         const errorData = attempt.body || { error: `HTTP ${response.status}` };
         console.error(`[AI] Generation failed for ${sku}:`, errorData);
-        await writeProduct(productId, { status: 'error' });
+        // Keep earlier generated work: only mark as failed if there's nothing to keep
+        if (!hasGeneratedContent(product)) await writeProduct(productId, { status: 'error' });
         return { productId, success: false, error: errorData.error || 'Generation failed' };
       }
 
       // 200 with fallback:true after retry → AI gateway still unavailable
       if (attempt.body?.fallback === true) {
         console.error(`[AI] Fallback response after retry for ${sku}`);
-        await writeProduct(productId, { status: 'error' });
+        // Keep earlier generated work: only mark as failed if there's nothing to keep
+        if (!hasGeneratedContent(product)) await writeProduct(productId, { status: 'error' });
         return { productId, success: false, error: attempt.body.error || 'AI gateway unavailable' };
       }
 
@@ -424,7 +427,8 @@ export function useAIGeneration({
 
     } catch (error) {
       console.error(`[AI] Exception processing ${sku}:`, error);
-      await writeProduct(productId, { status: 'error' });
+      // Keep earlier generated work: only mark as failed if there's nothing to keep
+      if (!hasGeneratedContent(product)) await writeProduct(productId, { status: 'error' });
       return { 
         productId, 
         success: false, 
