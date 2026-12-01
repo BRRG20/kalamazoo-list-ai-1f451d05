@@ -39,10 +39,9 @@ import {
   useHiddenProducts,
   generateListingBlock,
   validateProductForExport,
-  generateAutoTitle,
-  getDefaultPrice,
   UPLOAD_LIMITS,
 } from '@/hooks/use-database';
+import { selectShopifyImages, uploadProductsToShopify, type ShopifyImagePayload } from '@/lib/shopify-upload';
 import { useDefaultTags } from '@/hooks/use-default-tags';
 import { useAIGeneration } from '@/hooks/use-ai-generation';
 import { useImageExpansion } from '@/hooks/use-image-expansion';
@@ -1114,17 +1113,12 @@ const handleSelectBatch = useCallback((id: string) => {
       
       toast.info(`Preparing ${productsToCreate.length} products for Shopify...`);
       
-      // Fetch images for all products in parallel
-      const imagesMap: Record<string, { url: string; position: number }[]> = {};
-      const imagePromises = productsToCreate.map(async (product) => {
-        const allImages = await fetchImagesForProduct(product.id);
-        const shopifyImages = [...allImages]
-          .sort((a, b) => a.position - b.position) // Ensure correct order
-          .map(img => ({ url: img.url, position: img.position }));
-        return { productId: product.id, images: shopifyImages };
-      });
-      
-      const imageResults = await Promise.all(imagePromises);
+      // Fetch images for all products in parallel (only photos marked for Shopify)
+      const imagesMap: Record<string, ShopifyImagePayload[]> = {};
+      const imageResults = await Promise.all(productsToCreate.map(async (product) => ({
+        productId: product.id,
+        images: selectShopifyImages(await fetchImagesForProduct(product.id)),
+      })));
       for (const result of imageResults) {
         imagesMap[result.productId] = result.images;
       }
@@ -1137,11 +1131,6 @@ const handleSelectBatch = useCallback((id: string) => {
       
       const invalidProducts = validationResults.filter(r => !r.validation.isValid);
       const productsWithWarnings = validationResults.filter(r => r.validation.warnings.length > 0);
-      
-      console.log(`[SHOPIFY-DEBUG] Validation: ${invalidProducts.length} invalid, ${productsWithWarnings.length} with warnings`);
-      if (invalidProducts.length > 0) {
-        console.log(`[SHOPIFY-DEBUG] Invalid products (no images): ${invalidProducts.map(r => r.product.sku || r.product.id).join(', ')}`);
-      }
       
       // Block export if any products are missing required fields
       if (invalidProducts.length > 0) {
@@ -1160,83 +1149,20 @@ const handleSelectBatch = useCallback((id: string) => {
         toast.warning(`${warningCount} product(s) missing recommended fields: ${warningFields.join(', ')}. Exporting anyway.`);
       }
       
-      // Log image counts for debugging
-      let totalImages = 0;
-      for (const [productId, imgs] of Object.entries(imagesMap)) {
-        console.log(`Product ${productId}: ${imgs.length} images`);
-        totalImages += imgs.length;
-      }
-      console.log(`Total images to upload: ${totalImages}`);
+      const totalImages = Object.values(imagesMap).reduce((n, imgs) => n + imgs.length, 0);
+      const progressToast = toast.loading(`Uploading ${productsToCreate.length} products with ${totalImages} images...`);
       
-      toast.info(`Uploading ${productsToCreate.length} products with ${totalImages} images...`);
-      
-      // Prepare product payloads with auto-fill for missing title/price
-      const productPayloads = productsToCreate.map(p => {
-        // Auto-generate title if missing
-        let title = p.title;
-        if (!title || title.trim() === '') {
-          title = generateAutoTitle(p);
-          console.log(`[Shopify] Auto-generated title for ${p.sku || p.id}: "${title}"`);
-        }
-        
-        // Auto-set price if missing (using rule-based pricing)
-        let price = p.price;
-        if (!price || price <= 0) {
-          price = getDefaultPrice(p.garment_type, {
-            brand: p.brand,
-            material: p.material,
-            condition: p.condition,
-            collections_tags: p.collections_tags,
-            title: p.title,
-            style: p.style,
-          });
-          console.log(`[Shopify] Auto-set price for ${p.sku || p.id}: £${price}`);
-        }
-        
-        return {
-          id: p.id,
-          title,
-          description: p.description_style_a || p.description || '',
-          price,
-          currency: p.currency,
-          sku: p.sku,
-          brand: p.brand,
-          garment_type: p.garment_type,
-          shopify_tags: p.shopify_tags,
-          collections_tags: p.collections_tags,
-        };
+      const data = await uploadProductsToShopify({
+        products: productsToCreate,
+        imagesByProduct: imagesMap,
+        storeUrl: settings.shopify_store_url,
+        onProgress: (done, total) => toast.loading(`Uploading to Shopify: ${done}/${total} products...`, { id: progressToast }),
       });
+      toast.dismiss(progressToast);
       
-      // Get the current session for auth token
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session?.access_token) {
-        throw new Error('You must be logged in to upload to Shopify');
-      }
+      console.log(`[SHOPIFY-DEBUG] Created ${data.createdCount}, already on Shopify ${data.alreadyCount}, errors ${data.errorCount}, partial ${data.partialCount}`);
       
-      // Call the edge function with user's session token (required by verifyAuth)
-      const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/create-shopify-product`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session.access_token}`,
-        },
-        body: JSON.stringify({
-          products: productPayloads,
-          images: imagesMap,
-          shopifyStoreUrl: settings.shopify_store_url,
-        }),
-      });
-      
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || 'Failed to create products in Shopify');
-      }
-      
-      const data = await response.json();
-      
-      console.log(`[SHOPIFY-DEBUG] Edge function response: ${data.successCount} success, ${data.errorCount} errors, ${data.partialCount || 0} partial`);
-      
-      // Update products with results
+      // Update local state with results (the server has already saved them)
       const successIds: string[] = [];
       const failedIds: string[] = [];
       
@@ -1250,10 +1176,8 @@ const handleSelectBatch = useCallback((id: string) => {
             uploaded_at: new Date().toISOString(),
             upload_error: null,
           });
-          
-          // Log any image warnings
-          if (result.error) {
-            console.warn(`Product ${result.productId}: ${result.error}`);
+          for (const w of result.warnings || []) {
+            console.warn(`Product ${result.productId}: ${w}`);
           }
         } else {
           failedIds.push(result.productId);
@@ -1269,12 +1193,21 @@ const handleSelectBatch = useCallback((id: string) => {
       
       setSelectedProductIds(new Set());
       
-      // Show success dialog with image warning count
-      const partialCount = data.partialCount || 0;
-      if (partialCount > 0) {
-        toast.warning(`${partialCount} products had some images fail to upload. Check Shopify to verify.`);
+      if (data.alreadyCount > 0) {
+        toast.info(`${data.alreadyCount} product(s) were already on Shopify and have been linked, not duplicated`);
       }
-      setShopifySuccessData({ successCount: data.successCount, errorCount: data.errorCount });
+      if (data.partialCount > 0) {
+        toast.warning(`${data.partialCount} products had some images fail to upload. Check Shopify to verify.`);
+      }
+      const stockWarnings = data.results.filter(r => r.warnings?.some(w => w.startsWith('Stock not set')));
+      if (stockWarnings.length > 0) {
+        toast.warning(`Stock could not be set to 1 for ${stockWarnings.length} product(s). The Shopify access token needs the read_locations and write_inventory permissions.`);
+      }
+      if (failedIds.length > 0) {
+        const firstError = data.results.find(r => !r.success)?.error;
+        if (firstError) toast.error(`Shopify: ${firstError}`);
+      }
+      setShopifySuccessData({ successCount: successIds.length, errorCount: data.errorCount });
       
     } catch (error) {
       console.error('Shopify creation error:', error);

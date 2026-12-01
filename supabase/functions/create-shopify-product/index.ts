@@ -1,6 +1,11 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { signImageUrl, signImageUrls } from "../_shared/storage-url.ts";
+import { createClient } from "npm:@supabase/supabase-js@2";
+import { signImageUrl } from "../_shared/storage-url.ts";
 import { verifyAuth, unauthorizedResponse, corsHeaders } from "../_shared/auth.ts";
+
+// Shopify retires API versions after ~12 months and silently serves the oldest
+// supported one instead, so keep this pinned to a current stable version.
+const SHOPIFY_API_VERSION = '2026-10';
 
 // Input validation constants
 const MAX_PRODUCTS = 100;
@@ -32,26 +37,23 @@ function validateStoreUrl(url: unknown): { valid: boolean; error?: string; sanit
     return { valid: false, error: 'Shopify store URL is required' };
   }
   let storeUrl = url.trim();
-  
+
   // Convert admin.shopify.com/store/STORE_NAME format to STORE_NAME.myshopify.com
   const adminMatch = storeUrl.match(/admin\.shopify\.com\/store\/([^\/]+)/);
   if (adminMatch) {
     storeUrl = `https://${adminMatch[1]}.myshopify.com`;
   }
-  
-  // Remove protocol and trailing slash for validation
+
+  // Remove protocol, any path and trailing slash
   const cleaned = storeUrl
     .replace(/^https?:\/\//, '')
-    .replace(/\/$/, '');
-  
-  // Validate it's in the correct format
-  if (!cleaned.includes('.myshopify.com')) {
+    .split('/')[0];
+
+  if (!cleaned.endsWith('.myshopify.com')) {
     return { valid: false, error: 'Invalid Shopify store URL. Should be like: https://yourstore.myshopify.com' };
   }
-  
-  // Ensure https:// prefix
-  const finalUrl = `https://${cleaned}`;
-  return { valid: true, sanitized: finalUrl.replace(/\/$/, '') };
+
+  return { valid: true, sanitized: `https://${cleaned}` };
 }
 
 interface ProductPayload {
@@ -72,83 +74,76 @@ interface ImagePayload {
   position: number;
 }
 
-// Sleep helper for retry delays
+type ResultStatus = 'created' | 'already_on_shopify' | 'failed';
+
+interface ProductResult {
+  productId: string;
+  success: boolean;
+  status: ResultStatus;
+  shopifyProductId?: string;
+  shopifyHandle?: string;
+  error?: string;
+  warnings?: string[];
+  imageResults?: { url: string; success: boolean; error?: string }[];
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-// Upload a single image to a Shopify product with retry logic
-async function uploadImageWithRetry(
-  storeUrl: string,
-  accessToken: string,
-  shopifyProductId: string,
-  imageUrl: string,
-  position: number,
-  retries = IMAGE_UPLOAD_RETRIES
-): Promise<{ success: boolean; error?: string; imageId?: string }> {
-  for (let attempt = 1; attempt <= retries; attempt++) {
-    try {
-      const response = await fetch(
-        `${storeUrl}/admin/api/2024-01/products/${shopifyProductId}/images.json`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Shopify-Access-Token': accessToken,
-          },
-          body: JSON.stringify({
-            image: {
-              src: imageUrl,
-              position: position + 1, // Shopify positions are 1-indexed
-            }
-          }),
-        }
-      );
+function toGid(id: string | number): string {
+  const s = String(id);
+  return s.startsWith('gid://') ? s : `gid://shopify/Product/${s}`;
+}
 
-      if (response.ok) {
-        const data = await response.json();
-        return { success: true, imageId: data.image?.id?.toString() };
-      }
+function numericId(id: string): string {
+  return id.replace('gid://shopify/Product/', '');
+}
 
-      const errorText = await response.text();
-      console.error(`Image upload attempt ${attempt}/${retries} failed: ${response.status} - ${errorText}`);
-      
-      // If it's a 4xx error (client error), don't retry
-      if (response.status >= 400 && response.status < 500 && response.status !== 429) {
-        return { success: false, error: `Image upload failed: ${response.status} - ${errorText}` };
-      }
-
-      // Wait before retry (exponential backoff)
-      if (attempt < retries) {
-        await sleep(RETRY_DELAY_MS * attempt);
-      }
-    } catch (error) {
-      console.error(`Image upload attempt ${attempt}/${retries} error:`, error);
-      if (attempt < retries) {
-        await sleep(RETRY_DELAY_MS * attempt);
-      }
+// Build a de-duplicated (case-insensitive) tag list
+function buildTags(...sources: (string | null | undefined)[]): string[] {
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  for (const src of sources) {
+    if (!src) continue;
+    for (const raw of src.split(',')) {
+      const t = raw.trim();
+      if (!t) continue;
+      const key = t.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      tags.push(t);
     }
   }
+  return tags;
+}
 
-  return { success: false, error: `Failed to upload image after ${retries} attempts` };
+// Format description for Shopify - preserve line breaks properly
+function formatDescriptionHtml(desc: string): string {
+  if (!desc) return '';
+  return desc
+    .split(/\n\n+/)
+    .filter(Boolean)
+    .map(para => `<p>${para.trim().replace(/\n/g, '<br>')}</p>`)
+    .join('');
 }
 
 serve(async (req) => {
-  // Handle CORS preflight
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
   }
 
   try {
-    // Verify authentication before processing
     const authResult = await verifyAuth(req);
     if (!authResult.authenticated) {
       return unauthorizedResponse(authResult.error);
     }
 
-    const { products, images, shopifyStoreUrl } = await req.json();
+    const body = await req.json();
+    const products = body.products;
+    const images: Record<string, ImagePayload[]> = body.images || {};
+    const shopifyStoreUrl = body.shopifyStoreUrl;
 
-    // Validate products array
     const productsValidation = validateProducts(products);
     if (!productsValidation.valid) {
       return new Response(
@@ -157,7 +152,6 @@ serve(async (req) => {
       );
     }
 
-    // Validate store URL
     const urlValidation = validateStoreUrl(shopifyStoreUrl);
     if (!urlValidation.valid) {
       return new Response(
@@ -167,9 +161,7 @@ serve(async (req) => {
     }
     const storeUrl = urlValidation.sanitized!;
 
-    // Get Shopify access token from server-side secrets
     const shopifyAccessToken = Deno.env.get('SHOPIFY_ACCESS_TOKEN');
-    
     if (!shopifyAccessToken) {
       console.error('SHOPIFY_ACCESS_TOKEN secret not configured');
       return new Response(
@@ -178,55 +170,235 @@ serve(async (req) => {
       );
     }
 
-    console.log(`Creating ${products.length} products in Shopify using store: ${storeUrl}`);
+    const apiBase = `${storeUrl}/admin/api/${SHOPIFY_API_VERSION}`;
+    const shopifyHeaders = {
+      'Content-Type': 'application/json',
+      'X-Shopify-Access-Token': shopifyAccessToken,
+    };
 
-    const results: { 
-      productId: string; 
-      success: boolean; 
-      shopifyProductId?: string; 
-      shopifyHandle?: string;
-      error?: string;
-      imageResults?: { url: string; success: boolean; error?: string }[];
-    }[] = [];
+    // Database client acting as the signed-in user (row level security applies),
+    // so the function can see and record upload state itself.
+    const db = createClient(
+      Deno.env.get('SUPABASE_URL')!,
+      Deno.env.get('SUPABASE_ANON_KEY')!,
+      { global: { headers: { Authorization: req.headers.get('Authorization')! } } },
+    );
 
-    for (const product of products as ProductPayload[]) {
+    // ---------- Shopify helpers ----------
+
+    async function shopifyFetch(path: string, init: RequestInit = {}, attempts = 3): Promise<Response> {
+      let last: Response | null = null;
+      for (let attempt = 1; attempt <= attempts; attempt++) {
+        const res = await fetch(`${apiBase}${path}`, { ...init, headers: { ...shopifyHeaders, ...(init.headers || {}) } });
+        if (res.status !== 429 && res.status < 500) return res;
+        last = res;
+        const retryAfter = Number(res.headers.get('Retry-After')) || attempt;
+        await sleep(retryAfter * 1000);
+      }
+      return last!;
+    }
+
+    // Does a product with this ID still exist on Shopify? Only a definite 404
+    // counts as "gone"; any other error stops the upload rather than risk a duplicate.
+    async function getShopifyProduct(id: string): Promise<{ id: string; handle: string } | null> {
+      const res = await shopifyFetch(`/products/${numericId(id)}.json?fields=id,handle`);
+      if (res.status === 404) {
+        await res.text();
+        return null;
+      }
+      if (!res.ok) {
+        throw new Error(`Could not confirm existing Shopify product: ${res.status} - ${(await res.text()).slice(0, 200)}`);
+      }
+      const data = await res.json();
+      return data.product ? { id: String(data.product.id), handle: data.product.handle } : null;
+    }
+
+    // Find an existing Shopify product by exact SKU match
+    async function findBySku(sku: string): Promise<{ id: string; handle: string } | null> {
+      const query = `sku:"${sku.replace(/["\\]/g, '')}"`;
+      const res = await shopifyFetch('/graphql.json', {
+        method: 'POST',
+        body: JSON.stringify({
+          query: `query($q: String!) {
+            productVariants(first: 10, query: $q) {
+              edges { node { sku product { legacyResourceId handle } } }
+            }
+          }`,
+          variables: { q: query },
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(`SKU lookup failed: ${res.status} - ${await res.text()}`);
+      }
+      const data = await res.json();
+      if (data.errors) {
+        throw new Error(`SKU lookup failed: ${JSON.stringify(data.errors).slice(0, 300)}`);
+      }
+      const edges = data.data?.productVariants?.edges || [];
+      const match = edges.find((e: any) => (e.node?.sku || '').trim().toLowerCase() === sku.trim().toLowerCase());
+      return match ? { id: String(match.node.product.legacyResourceId), handle: match.node.product.handle } : null;
+    }
+
+    let cachedLocationId: string | null | undefined;
+    async function getPrimaryLocationId(): Promise<string | null> {
+      if (cachedLocationId !== undefined) return cachedLocationId;
+      const res = await shopifyFetch('/locations.json');
+      if (!res.ok) {
+        console.warn(`Could not read locations: ${res.status} - ${await res.text()}`);
+        cachedLocationId = null;
+        return null;
+      }
+      const data = await res.json();
+      const loc = (data.locations || []).find((l: any) => l.active) || data.locations?.[0];
+      cachedLocationId = loc ? String(loc.id) : null;
+      return cachedLocationId;
+    }
+
+    // Shopify no longer accepts inventory_quantity when creating a product, so set stock explicitly
+    async function setStockToOne(inventoryItemId: string): Promise<string | null> {
+      const locationId = await getPrimaryLocationId();
+      if (!locationId) return 'Stock not set: could not read store locations (token needs read_locations scope)';
+      const res = await shopifyFetch('/inventory_levels/set.json', {
+        method: 'POST',
+        body: JSON.stringify({ location_id: Number(locationId), inventory_item_id: Number(inventoryItemId), available: 1 }),
+      });
+      if (!res.ok) {
+        return `Stock not set: ${res.status} - ${(await res.text()).slice(0, 200)} (token needs write_inventory scope)`;
+      }
+      return null;
+    }
+
+    async function uploadImageWithRetry(
+      shopifyProductId: string,
+      imageUrl: string,
+      position: number,
+    ): Promise<{ success: boolean; error?: string }> {
+      for (let attempt = 1; attempt <= IMAGE_UPLOAD_RETRIES; attempt++) {
+        try {
+          const response = await fetch(`${apiBase}/products/${shopifyProductId}/images.json`, {
+            method: 'POST',
+            headers: shopifyHeaders,
+            body: JSON.stringify({ image: { src: imageUrl, position: position + 1 } }),
+          });
+          if (response.ok) {
+            await response.json();
+            return { success: true };
+          }
+          const errorText = await response.text();
+          console.error(`Image upload attempt ${attempt}/${IMAGE_UPLOAD_RETRIES} failed: ${response.status} - ${errorText}`);
+          if (response.status >= 400 && response.status < 500 && response.status !== 429) {
+            return { success: false, error: `Image upload failed: ${response.status} - ${errorText}` };
+          }
+        } catch (error) {
+          console.error(`Image upload attempt ${attempt}/${IMAGE_UPLOAD_RETRIES} error:`, error);
+        }
+        if (attempt < IMAGE_UPLOAD_RETRIES) await sleep(RETRY_DELAY_MS * attempt);
+      }
+      return { success: false, error: `Failed to upload image after ${IMAGE_UPLOAD_RETRIES} attempts` };
+    }
+
+    // Record the Shopify link in the database straight away, so a timeout or a
+    // closed browser tab can never cause the same product to be created twice.
+    async function recordUploaded(productId: string, shopifyId: string, handle: string) {
+      const { error } = await db
+        .from('products')
+        .update({
+          status: 'created_in_shopify',
+          shopify_product_id: toGid(shopifyId),
+          shopify_handle: handle,
+          uploaded_at: new Date().toISOString(),
+          upload_error: null,
+        })
+        .eq('id', productId);
+      if (error) console.error(`  - Failed to record upload for ${productId}:`, error.message);
+    }
+
+    // ---------- Load current state from the database ----------
+
+    const typedProducts = products as ProductPayload[];
+    const ids = typedProducts.map(p => p.id);
+    const { data: dbRows, error: dbError } = await db
+      .from('products')
+      .select('id, sku, shopify_product_id, status')
+      .in('id', ids);
+    if (dbError) {
+      console.error('Could not load products from database:', dbError.message);
+      return new Response(
+        JSON.stringify({ error: 'Could not check upload status. Please try again.' }),
+        { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+    const dbById = new Map((dbRows || []).map(r => [r.id, r]));
+
+    console.log(`Processing ${typedProducts.length} products for Shopify store: ${storeUrl}`);
+
+    const results: ProductResult[] = [];
+    const seenProductIds = new Set<string>();
+    const seenSkus = new Map<string, string>(); // sku -> shopify id created/linked in this request
+
+    for (const product of typedProducts) {
       try {
-        const productImages = (images[product.id] || []) as ImagePayload[];
-        
-        // Sort images by position to maintain order
-        productImages.sort((a, b) => a.position - b.position);
-        
-        // Sanitize product data
-        const sanitizedTitle = sanitizeString(product.title, 200);
-        const sanitizedSku = sanitizeString(product.sku, 100);
+        if (seenProductIds.has(product.id)) continue;
+        seenProductIds.add(product.id);
+
+        const row = dbById.get(product.id);
+        if (!row) {
+          results.push({ productId: product.id, success: false, status: 'failed', error: 'Product not found in your account' });
+          continue;
+        }
+
+        const sanitizedTitle = sanitizeString(product.title, 255);
+        const sanitizedSku = sanitizeString(row.sku ?? product.sku, 100);
         const sanitizedBrand = sanitizeString(product.brand, 100);
         const sanitizedGarmentType = sanitizeString(product.garment_type, 100);
-        
-        console.log(`Processing product ${sanitizedSku}: ${sanitizedTitle}`);
-        console.log(`  - ${productImages.length} images to upload`);
+        const skuKey = sanitizedSku.toLowerCase();
 
-        // Build tags array from shopify_tags and collections_tags
-        const tags: string[] = [];
-        if (product.shopify_tags) {
-          tags.push(...product.shopify_tags.split(',').map(t => t.trim()).filter(Boolean));
-        }
-        if (product.collections_tags) {
-          tags.push(...product.collections_tags.split(',').map(t => t.trim()).filter(Boolean));
+        console.log(`Processing product ${sanitizedSku || product.id}: ${sanitizedTitle}`);
+
+        // CHECK 1: already linked in our database and still on Shopify
+        if (row.shopify_product_id) {
+          const existing = await getShopifyProduct(row.shopify_product_id);
+          if (existing) {
+            console.log(`  - Already on Shopify (${existing.id}), skipping`);
+            await recordUploaded(product.id, existing.id, existing.handle);
+            results.push({
+              productId: product.id, success: true, status: 'already_on_shopify',
+              shopifyProductId: toGid(existing.id), shopifyHandle: existing.handle,
+            });
+            if (skuKey) seenSkus.set(skuKey, existing.id);
+            continue;
+          }
+          console.log(`  - Stored Shopify ID ${row.shopify_product_id} no longer exists on Shopify`);
         }
 
-        // Format description for Shopify - preserve line breaks properly
-        const formatDescriptionHtml = (desc: string): string => {
-          if (!desc) return '';
-          
-          // Split into paragraphs on double newlines, then use <br> for single newlines within
-          const paragraphs = desc.split(/\n\n+/).filter(Boolean);
-          
-          return paragraphs.map(para => {
-            // Convert single newlines to <br> within each paragraph
-            const formatted = para.trim().replace(/\n/g, '<br>');
-            return `<p>${formatted}</p>`;
-          }).join('');
-        };
+        // CHECK 2: same SKU twice in this upload
+        if (skuKey && seenSkus.has(skuKey)) {
+          results.push({
+            productId: product.id, success: false, status: 'failed',
+            error: `Duplicate SKU ${sanitizedSku}: another product in this upload already uses it`,
+          });
+          continue;
+        }
+
+        // CHECK 3: a product with this SKU already exists on Shopify
+        if (sanitizedSku) {
+          const existing = await findBySku(sanitizedSku);
+          if (existing) {
+            console.log(`  - SKU ${sanitizedSku} already on Shopify (${existing.id}), linking instead of creating`);
+            await recordUploaded(product.id, existing.id, existing.handle);
+            seenSkus.set(skuKey, existing.id);
+            results.push({
+              productId: product.id, success: true, status: 'already_on_shopify',
+              shopifyProductId: toGid(existing.id), shopifyHandle: existing.handle,
+            });
+            continue;
+          }
+        }
+
+        const productImages = [...(images[product.id] || [])].sort((a, b) => a.position - b.position);
+        const tags = buildTags(product.shopify_tags, product.collections_tags);
+        const warnings: string[] = [];
+        if (!sanitizedSku) warnings.push('No SKU: duplicate check on Shopify was not possible');
 
         // STEP 1: Create product WITHOUT images first
         const shopifyProduct = {
@@ -238,128 +410,80 @@ serve(async (req) => {
             tags: tags.join(', '),
             variants: [
               {
-                price: product.price?.toString() || '0',
+                price: product.price != null && product.price > 0 ? product.price.toFixed(2) : '0.00',
                 sku: sanitizedSku || '',
-                inventory_quantity: 1,
                 inventory_management: 'shopify',
+                inventory_policy: 'deny',
               }
             ],
-            // Do NOT include images here - we'll upload them separately for reliability
           }
         };
 
-        console.log(`  - Creating product in Shopify (without images)`);
-
-        // Create product in Shopify
-        const shopifyResponse = await fetch(
-          `${storeUrl}/admin/api/2024-01/products.json`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Shopify-Access-Token': shopifyAccessToken,
-            },
-            body: JSON.stringify(shopifyProduct),
-          }
-        );
+        const shopifyResponse = await shopifyFetch('/products.json', {
+          method: 'POST',
+          body: JSON.stringify(shopifyProduct),
+        }, 1);
 
         if (!shopifyResponse.ok) {
           const errorText = await shopifyResponse.text();
           console.error(`  - Shopify product creation error: ${shopifyResponse.status} - ${errorText}`);
           results.push({
-            productId: product.id,
-            success: false,
-            error: `Shopify API error: ${shopifyResponse.status} - ${errorText}`,
+            productId: product.id, success: false, status: 'failed',
+            error: `Shopify API error: ${shopifyResponse.status} - ${errorText.slice(0, 300)}`,
           });
           continue;
         }
 
-        const shopifyData = await shopifyResponse.json();
-        const createdProduct = shopifyData.product;
-        const shopifyProductId = createdProduct.id.toString();
-
+        const createdProduct = (await shopifyResponse.json()).product;
+        const shopifyProductId = String(createdProduct.id);
+        if (skuKey) seenSkus.set(skuKey, shopifyProductId);
         console.log(`  - Product created: ${shopifyProductId}`);
 
-        // STEP 2: Upload images one by one with retry logic
-        const imageResults: { url: string; success: boolean; error?: string }[] = [];
-        let allImagesSuccess = true;
+        // Record immediately, before the slower image uploads
+        await recordUploaded(product.id, shopifyProductId, createdProduct.handle);
 
+        // STEP 2: Stock of 1 (one-off vintage piece)
+        const variant = createdProduct.variants?.[0];
+        if (variant?.inventory_item_id && Number(variant.inventory_quantity) !== 1) {
+          const stockWarning = await setStockToOne(String(variant.inventory_item_id));
+          if (stockWarning) {
+            console.warn(`  - ${stockWarning}`);
+            warnings.push(stockWarning);
+          }
+        }
+
+        // STEP 3: Upload images one by one
+        const imageResults: { url: string; success: boolean; error?: string }[] = [];
         for (let i = 0; i < productImages.length; i++) {
           const img = productImages[i];
-          console.log(`  - Uploading image ${i + 1}/${productImages.length}: ${img.url.substring(0, 50)}...`);
-          
-          const result = await uploadImageWithRetry(
-            storeUrl,
-            shopifyAccessToken,
-            shopifyProductId,
-            // Private bucket: Shopify needs a signed link to download the photo
-            await signImageUrl(img.url),
-            i // Use array index for position to ensure correct order
-          );
-
-          imageResults.push({
-            url: img.url,
-            success: result.success,
-            error: result.error,
-          });
-
-          if (!result.success) {
-            allImagesSuccess = false;
-            console.error(`  - Failed to upload image ${i + 1}: ${result.error}`);
-          } else {
-            console.log(`  - Image ${i + 1} uploaded successfully`);
-          }
-
-          // Small delay between images to avoid rate limiting
-          if (i < productImages.length - 1) {
-            await sleep(200);
-          }
+          // Private bucket: Shopify needs a signed link to download the photo
+          const result = await uploadImageWithRetry(shopifyProductId, await signImageUrl(img.url), i);
+          imageResults.push({ url: img.url, success: result.success, error: result.error });
+          if (!result.success) console.error(`  - Failed to upload image ${i + 1}: ${result.error}`);
+          if (i < productImages.length - 1) await sleep(200);
         }
 
-        // STEP 3: Verify images were attached by fetching product
-        console.log(`  - Verifying images on Shopify product`);
-        const verifyResponse = await fetch(
-          `${storeUrl}/admin/api/2024-01/products/${shopifyProductId}.json`,
-          {
-            method: 'GET',
-            headers: {
-              'X-Shopify-Access-Token': shopifyAccessToken,
-            },
-          }
-        );
-
-        let verifiedImageCount = 0;
-        if (verifyResponse.ok) {
-          const verifyData = await verifyResponse.json();
-          verifiedImageCount = verifyData.product?.images?.length || 0;
-          console.log(`  - Verified ${verifiedImageCount}/${productImages.length} images on Shopify`);
-        }
-
-        // Determine overall success
-        const partialSuccess = imageResults.some(r => r.success);
-        const hasImageErrors = imageResults.some(r => !r.success);
-
-        if (!allImagesSuccess && productImages.length > 0) {
-          const failedCount = imageResults.filter(r => !r.success).length;
-          console.warn(`  - Product created with ${failedCount} failed image(s)`);
+        const failedImages = imageResults.filter(r => !r.success).length;
+        if (failedImages > 0) {
+          warnings.push(`${failedImages}/${productImages.length} images failed`);
         }
 
         results.push({
           productId: product.id,
-          success: true, // Product was created successfully
-          shopifyProductId: `gid://shopify/Product/${shopifyProductId}`,
+          success: true,
+          status: 'created',
+          shopifyProductId: toGid(shopifyProductId),
           shopifyHandle: createdProduct.handle,
-          imageResults: imageResults,
-          error: hasImageErrors 
-            ? `Product created but ${imageResults.filter(r => !r.success).length}/${productImages.length} images failed` 
+          imageResults,
+          warnings: warnings.length ? warnings : undefined,
+          error: failedImages > 0
+            ? `Product created but ${failedImages}/${productImages.length} images failed`
             : undefined,
         });
-
       } catch (productError) {
-        console.error(`Error creating product ${product.id}:`, productError);
+        console.error(`Error processing product ${product.id}:`, productError);
         results.push({
-          productId: product.id,
-          success: false,
+          productId: product.id, success: false, status: 'failed',
           error: productError instanceof Error ? productError.message : 'Unknown error',
         });
       }
@@ -368,17 +492,18 @@ serve(async (req) => {
       await sleep(300);
     }
 
+    const createdCount = results.filter(r => r.status === 'created').length;
+    const alreadyCount = results.filter(r => r.status === 'already_on_shopify').length;
     const successCount = results.filter(r => r.success).length;
     const errorCount = results.filter(r => !r.success).length;
-    const partialCount = results.filter(r => r.success && r.error).length;
+    const partialCount = results.filter(r => r.status === 'created' && r.error).length;
 
-    console.log(`Completed: ${successCount} success (${partialCount} with image warnings), ${errorCount} errors`);
+    console.log(`Completed: ${createdCount} created, ${alreadyCount} already on Shopify, ${errorCount} errors, ${partialCount} with image warnings`);
 
     return new Response(
-      JSON.stringify({ results, successCount, errorCount, partialCount }),
+      JSON.stringify({ results, successCount, createdCount, alreadyCount, errorCount, partialCount }),
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
-
   } catch (error) {
     console.error('Edge function error:', error);
     return new Response(

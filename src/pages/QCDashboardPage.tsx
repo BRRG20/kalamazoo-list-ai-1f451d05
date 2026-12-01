@@ -11,6 +11,8 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
+import { selectShopifyImages, uploadProductsToShopify, isUploadedToShopify, type ShopifyImagePayload } from '@/lib/shopify-upload';
+import type { Product } from '@/types';
 import { 
   CheckCircle, 
   AlertTriangle, 
@@ -203,70 +205,71 @@ export default function QCDashboardPage() {
         return;
       }
 
-      // Fetch images for all products
-      const productIds = approvedProducts.map(p => p.id);
+      // Skip anything already uploaded; the server double-checks Shopify too
+      const alreadyUploaded = approvedProducts.filter(isUploadedToShopify);
+      if (alreadyUploaded.length > 0) {
+        await supabase
+          .from('products')
+          .update({ qc_status: 'published' })
+          .in('id', alreadyUploaded.map(p => p.id));
+      }
+      const toPublish = approvedProducts.filter(p => !isUploadedToShopify(p));
+      if (toPublish.length === 0) {
+        toast.success('All approved products are already on Shopify');
+        refetch();
+        return;
+      }
+
+      // Fetch images (not deleted, only photos marked for Shopify)
+      const productIds = toPublish.map(p => p.id);
       const { data: allImages } = await supabase
         .from('images')
         .select('*')
         .in('product_id', productIds)
+        .is('deleted_at', null)
         .order('position', { ascending: true });
 
-      // Group images by product
-      const imagesByProduct: Record<string, any[]> = {};
+      const rawByProduct: Record<string, NonNullable<typeof allImages>> = {};
       for (const img of allImages || []) {
-        if (!imagesByProduct[img.product_id]) {
-          imagesByProduct[img.product_id] = [];
-        }
-        imagesByProduct[img.product_id].push({
-          url: img.url,
-          position: img.position,
-        });
+        (rawByProduct[img.product_id] ||= []).push(img);
+      }
+      const imagesByProduct: Record<string, ShopifyImagePayload[]> = {};
+      for (const id of productIds) {
+        imagesByProduct[id] = selectShopifyImages(rawByProduct[id] || []);
       }
 
-      // Prepare products for Shopify
-      const shopifyProducts = approvedProducts.map(p => ({
-        id: p.id,
-        title: p.title || p.sku || 'Untitled',
-        description: p.description_style_a || p.description || '',
-        price: p.price,
-        currency: p.currency,
-        sku: p.sku,
-        brand: p.brand,
-        garment_type: p.garment_type,
-        shopify_tags: p.shopify_tags,
-        collections_tags: p.collections_tags,
-      }));
+      const noImages = toPublish.filter(p => imagesByProduct[p.id].length === 0);
+      const ready = toPublish.filter(p => imagesByProduct[p.id].length > 0);
+      if (noImages.length > 0) {
+        toast.error(`${noImages.length} product(s) skipped: no photos marked for Shopify (${noImages.map(p => p.sku || p.title || p.id).join(', ')})`);
+      }
+      if (ready.length === 0) return;
 
-      // Call Shopify create function
-      const { data: result, error: shopifyError } = await supabase.functions.invoke('create-shopify-product', {
-        body: {
-          products: shopifyProducts,
-          images: imagesByProduct,
-          shopifyStoreUrl: settings?.shopify_store_url,
-        },
+      const progressToast = toast.loading(`Publishing ${ready.length} product(s) to Shopify...`);
+      const result = await uploadProductsToShopify({
+        products: ready as unknown as Product[],
+        imagesByProduct,
+        storeUrl: settings?.shopify_store_url || '',
+        onProgress: (done, total) => toast.loading(`Publishing to Shopify: ${done}/${total}...`, { id: progressToast }),
       });
+      toast.dismiss(progressToast);
 
-      if (shopifyError) {
-        console.error('Shopify publish error:', shopifyError);
-        toast.error('Failed to publish to Shopify');
-        return;
+      // The server has saved the Shopify link; mark QC status here
+      const successIds = result.results.filter(r => r.success).map(r => r.productId);
+      if (successIds.length > 0) {
+        await supabase.from('products').update({ qc_status: 'published' }).in('id', successIds);
       }
-
-      // Update products with Shopify IDs and set qc_status to published
-      const successIds: string[] = [];
-      for (const res of result.results || []) {
-        if (res.success && res.shopifyProductId) {
-          successIds.push(res.productId);
-          await supabase
-            .from('products')
-            .update({
-              qc_status: 'published',
-              shopify_product_id: res.shopifyProductId,
-              shopify_handle: res.shopifyHandle,
-              status: 'created_in_shopify',
-            })
-            .eq('id', res.productId);
-        }
+      for (const r of result.results.filter(r => !r.success)) {
+        await supabase
+          .from('products')
+          .update({ status: 'error', upload_error: r.error || 'Unknown error' })
+          .eq('id', r.productId);
+      }
+      if (result.alreadyCount > 0) {
+        toast.info(`${result.alreadyCount} product(s) were already on Shopify and have been linked, not duplicated`);
+      }
+      if (result.errorCount > 0) {
+        toast.error(`${result.errorCount} product(s) failed: ${result.results.find(r => !r.success)?.error || 'Unknown error'}`);
       }
 
       toast.success(`Published ${successIds.length} product(s) to Shopify`);
