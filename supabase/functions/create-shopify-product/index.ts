@@ -74,7 +74,7 @@ interface ImagePayload {
   position: number;
 }
 
-type ResultStatus = 'created' | 'already_on_shopify' | 'failed';
+type ResultStatus = 'created' | 'already_on_shopify' | 'not_on_shopify' | 'failed';
 
 interface ProductResult {
   productId: string;
@@ -143,6 +143,9 @@ serve(async (req) => {
     const products = body.products;
     const images: Record<string, ImagePayload[]> = body.images || {};
     const shopifyStoreUrl = body.shopifyStoreUrl;
+    // Check mode: only find products that are already on Shopify and link them.
+    // Never creates anything.
+    const checkOnly = body.checkOnly === true;
 
     const productsValidation = validateProducts(products);
     if (!productsValidation.valid) {
@@ -237,6 +240,28 @@ serve(async (req) => {
       const edges = data.data?.productVariants?.edges || [];
       const match = edges.find((e: any) => (e.node?.sku || '').trim().toLowerCase() === sku.trim().toLowerCase());
       return match ? { id: String(match.node.product.legacyResourceId), handle: match.node.product.handle } : null;
+    }
+
+    // Find a Shopify product by exact title; only if exactly one matches
+    async function findByUniqueTitle(title: string): Promise<{ id: string; handle: string } | null> {
+      const t = title.trim();
+      if (!t) return null;
+      const res = await shopifyFetch('/graphql.json', {
+        method: 'POST',
+        body: JSON.stringify({
+          query: `query($q: String!) {
+            products(first: 10, query: $q) { edges { node { legacyResourceId handle title } } }
+          }`,
+          variables: { q: `title:"${t.replace(/["\\]/g, '')}"` },
+        }),
+      });
+      if (!res.ok) throw new Error(`Title lookup failed: ${res.status} - ${await res.text()}`);
+      const data = await res.json();
+      if (data.errors) throw new Error(`Title lookup failed: ${JSON.stringify(data.errors).slice(0, 300)}`);
+      const exact = (data.data?.products?.edges || []).filter(
+        (e: any) => (e.node?.title || '').trim().toLowerCase() === t.toLowerCase()
+      );
+      return exact.length === 1 ? { id: String(exact[0].node.legacyResourceId), handle: exact[0].node.handle } : null;
     }
 
     let cachedLocationId: string | null | undefined;
@@ -393,6 +418,24 @@ serve(async (req) => {
             });
             continue;
           }
+        }
+
+        if (checkOnly) {
+          // No SKU to match on: fall back to a unique exact title
+          if (!sanitizedSku && sanitizedTitle) {
+            const byTitle = await findByUniqueTitle(sanitizedTitle);
+            if (byTitle) {
+              console.log(`  - Title match on Shopify (${byTitle.id}), linking`);
+              await recordUploaded(product.id, byTitle.id, byTitle.handle);
+              results.push({
+                productId: product.id, success: true, status: 'already_on_shopify',
+                shopifyProductId: toGid(byTitle.id), shopifyHandle: byTitle.handle,
+              });
+              continue;
+            }
+          }
+          results.push({ productId: product.id, success: true, status: 'not_on_shopify' });
+          continue;
         }
 
         const productImages = [...(images[product.id] || [])].sort((a, b) => a.position - b.position);

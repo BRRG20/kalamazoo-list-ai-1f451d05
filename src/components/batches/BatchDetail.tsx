@@ -42,7 +42,8 @@ import {
   Wand2,
   Square,
   Crop,
-  Sun
+  Sun,
+  BadgeCheck
 } from 'lucide-react';
 import { polishMany, restoreImageRow } from '@/lib/polish-image';
 import { CropDialog, type CropTarget } from '@/components/image-edit/CropDialog';
@@ -202,6 +203,8 @@ interface BatchDetailProps {
   getProductHasModelImage?: (productId: string) => boolean;
   // Force refresh images - increment to force refetch
   imageRefreshKey?: number;
+  /** Link products that are already on Shopify but show as Pending */
+  onCheckShopify?: () => Promise<void>;
   // Toggle group lock (confirm/unlock individual group)
   onToggleGroupLock?: (productId: string) => void;
   // Manual sync - refresh products and images from server
@@ -305,6 +308,7 @@ export function BatchDetail({
   onCancelExpand,
   getProductHasModelImage,
   imageRefreshKey,
+  onCheckShopify,
   onToggleGroupLock,
   onRefreshProducts,
   onCreateProductFromUrls,
@@ -334,6 +338,7 @@ export function BatchDetail({
   const [modelUndoData, setModelUndoData] = useState<Map<string, { imageId: string; originalUrl: string; newUrl: string }[]>>(new Map());
   const [isGhostProcessing, setIsGhostProcessing] = useState(false);
   const [cropTargets, setCropTargets] = useState<CropTarget[]>([]);
+  const [isCheckingShopify, setIsCheckingShopify] = useState(false);
   const [ghostProgress, setGhostProgress] = useState({ current: 0, total: 0 });
   const [bgRemovalOptions, setBgRemovalOptions] = useState<BackgroundRemovalOptions>({ secondPass: false, shadow: 'none' });
   const [imagesPerProduct, setImagesPerProduct] = useState(settings?.default_images_per_product || 9);
@@ -1598,6 +1603,34 @@ export function BatchDetail({
                 </TooltipTrigger>
                 <TooltipContent>
                   <p>{products.length > 0 ? 'View and manage all images in this batch' : 'Create products first'}</p>
+                </TooltipContent>
+              </Tooltip>
+            )}
+
+            {/* Check Shopify: mark products that are already on Shopify as Uploaded */}
+            {onCheckShopify && products.length > 0 && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={async () => {
+                      setIsCheckingShopify(true);
+                      try { await onCheckShopify(); } finally { setIsCheckingShopify(false); }
+                    }}
+                    disabled={isCheckingShopify}
+                    className="text-xs md:text-sm"
+                  >
+                    {isCheckingShopify ? (
+                      <Loader2 className="w-4 h-4 mr-1 md:mr-2 animate-spin" />
+                    ) : (
+                      <BadgeCheck className="w-4 h-4 mr-1 md:mr-2" />
+                    )}
+                    Check Shopify
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  <p>Find products already on Shopify and mark them Uploaded (creates nothing)</p>
                 </TooltipContent>
               </Tooltip>
             )}
