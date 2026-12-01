@@ -44,6 +44,7 @@ import {
 } from '@/hooks/use-database';
 import { selectShopifyImages, uploadProductsToShopify, checkShopifyLinks, isUploadedToShopify, type ShopifyImagePayload } from '@/lib/shopify-upload';
 import { useDefaultTags } from '@/hooks/use-default-tags';
+import { measurementDescriptionUpdates } from '@/lib/measurements';
 import { useAIGeneration } from '@/hooks/use-ai-generation';
 import { useImageExpansion } from '@/hooks/use-image-expansion';
 import { useModelTryOn } from '@/hooks/use-model-tryon';
@@ -1321,8 +1322,11 @@ const handleSelectBatch = useCallback((id: string) => {
     const currentProduct = products.find(p => p.id === editingProductId);
     if (currentProduct) {
       const updatedProduct = { ...currentProduct, ...updates };
-      const listingBlock = generateListingBlock(updatedProduct as Product);
-      await updateProduct(editingProductId, { ...updates, listing_block: listingBlock });
+      // Measurements in the notes / pit to pit go straight into the description
+      const descUpdates = measurementDescriptionUpdates(updatedProduct);
+      const finalProduct = descUpdates ? { ...updatedProduct, ...descUpdates } : updatedProduct;
+      const listingBlock = generateListingBlock(finalProduct as Product);
+      await updateProduct(editingProductId, { ...updates, ...(descUpdates || {}), listing_block: listingBlock });
     }
   }, [editingProductId, products, updateProduct]);
 
