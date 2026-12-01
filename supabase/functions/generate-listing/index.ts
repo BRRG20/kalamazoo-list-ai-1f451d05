@@ -1123,6 +1123,9 @@ IMPORTANT: Respond with ONLY valid JSON.`;
         cleanedTitle = cleanedTitle.replace(/\s+Size\s*$/i, '').trim();
       }
       
+      // "Size Free Size" / "Size One Size" -> "Free Size" / "One Size"
+      cleanedTitle = cleanedTitle.replace(/\bSize\s+((?:Free|One)\s+Size)\b/gi, '$1').replace(/\s+/g, ' ').trim();
+
       // Final length check
       if (cleanedTitle.length > 80) {
         cleanedTitle = cleanedTitle.substring(0, 80).trim();
