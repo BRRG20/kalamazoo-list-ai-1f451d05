@@ -101,6 +101,14 @@ export function useModelTryOn() {
       }
 
       const data = await response.json();
+      // Show how the outfit was styled (one message, replaced on each photo)
+      if (data.garmentCategory && data.garmentCategory !== 'unknown') {
+        if (data.outfitCheckFailed) {
+          toast.warning(`Model photo may be wrong (${data.outfitCheckReason || 'outfit check failed'}). Please regenerate it.`, { id: 'model-style', duration: 8000 });
+        } else {
+          toast.info(`Model photo styled for a ${data.garmentCategory === 'bottoms' ? 'trousers/jeans item' : data.garmentCategory} and checked`, { id: 'model-style', duration: 4000 });
+        }
+      }
       // Never save a whole image inline in the database - put it in storage
       return data.processedImageUrl ? await storeInlineImage(data.processedImageUrl) : null;
     } catch (error) {

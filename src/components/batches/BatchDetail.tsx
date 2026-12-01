@@ -1239,6 +1239,11 @@ export function BatchDetail({
       }
 
       const data = await response.json();
+      if (data.outfitCheckFailed) {
+        toast.warning(`Model photo may be wrong (${data.outfitCheckReason || 'outfit check failed'}). Please regenerate it.`, { id: 'model-style', duration: 8000 });
+      } else if (data.garmentCategory && data.garmentCategory !== 'unknown') {
+        toast.info(`Model photo styled for a ${data.garmentCategory === 'bottoms' ? 'trousers/jeans item' : data.garmentCategory} and checked`, { id: 'model-style', duration: 4000 });
+      }
       // Never save a whole image inline in the database - put it in storage
       const newUrl = data.processedImageUrl ? await storeInlineImage(data.processedImageUrl) : null;
       
