@@ -455,6 +455,8 @@ function ProductCardImpl({
       {/* Image Preview Modal */}
       <ImagePreviewModal
         images={imageUrls}
+        imageIds={images.map(img => img.id)}
+        batchId={product.batch_id}
         initialIndex={previewIndex}
         open={previewOpen}
         onClose={() => setPreviewOpen(false)}

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { StorageImg } from '@/components/StorageImg';
-import { X, ChevronLeft, ChevronRight, ZoomIn, Pencil, Download, FolderDown, Loader2 } from 'lucide-react';
+import { X, ChevronLeft, ChevronRight, ZoomIn, Pencil, Download, FolderDown, Loader2, Crop } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -11,6 +11,8 @@ import { VisuallyHidden } from '@/components/ui/visually-hidden';
 import { ImageEditCanvas } from '@/components/image-edit/ImageEditCanvas';
 import { downloadImage, downloadAllAsZip } from '@/lib/image-download';
 import { toast } from 'sonner';
+import { CropDialog, type CropTarget } from '@/components/image-edit/CropDialog';
+import { resolveImageUrl } from '@/lib/storage-url';
 
 interface ImagePreviewModalProps {
   images: string[];
@@ -19,6 +21,9 @@ interface ImagePreviewModalProps {
   onClose: () => void;
   onImageUpdated?: (index: number, newUrl: string) => void;
   productName?: string;
+  /** Image row ids in the same order as images; enables Crop */
+  imageIds?: string[];
+  batchId?: string;
 }
 
 export function ImagePreviewModal({
@@ -28,7 +33,10 @@ export function ImagePreviewModal({
   onClose,
   onImageUpdated,
   productName,
+  imageIds,
+  batchId,
 }: ImagePreviewModalProps) {
+  const [cropTarget, setCropTarget] = useState<CropTarget[]>([]);
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
   const [isEditing, setIsEditing] = useState(false);
   const [isDownloadingAll, setIsDownloadingAll] = useState(false);
@@ -108,7 +116,16 @@ export function ImagePreviewModal({
   const currentImage = images[currentIndex];
 
   return (
-    <Dialog open={open} onOpenChange={isEditing ? undefined : onClose}>
+    <>
+    <Dialog
+      open={open}
+      onOpenChange={o => {
+        if (o) return;
+        // While editing, closing just leaves the editor (never get stuck)
+        if (isEditing) setIsEditing(false);
+        else onClose();
+      }}
+    >
       <DialogContent className={`p-0 bg-background/95 backdrop-blur-sm border-border ${isEditing ? 'max-w-[95vw] w-[95vw] h-[90vh] max-h-[90vh]' : 'max-w-[95vw] max-h-[95vh] w-auto h-auto'}`}>
         <VisuallyHidden>
           <DialogTitle>{isEditing ? 'Edit Image' : 'Image Preview'}</DialogTitle>
@@ -128,6 +145,18 @@ export function ImagePreviewModal({
                 {currentIndex + 1} of {images.length}
               </span>
               <div className="flex items-center gap-2">
+                {onImageUpdated && imageIds?.[currentIndex] && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setCropTarget([{ id: imageIds[currentIndex], url: currentImage }])}
+                    className="h-8 bg-background/60 hover:bg-background/80"
+                    title="Crop"
+                  >
+                    <Crop className="h-4 w-4 mr-1" />
+                    Crop
+                  </Button>
+                )}
                 {onImageUpdated && (
                   <Button
                     variant="ghost"
@@ -167,7 +196,13 @@ export function ImagePreviewModal({
                 <Button
                   variant="ghost"
                   size="icon"
-                  onClick={() => window.open(currentImage, '_blank')}
+                  onClick={async () => {
+                    // Private bucket: open a signed link (open the tab first so pop-up blockers allow it)
+                    const tab = window.open('', '_blank');
+                    const url = await resolveImageUrl(currentImage);
+                    if (tab) tab.location.href = url;
+                    else window.open(url, '_blank');
+                  }}
                   className="h-8 w-8 bg-background/60 hover:bg-background/80"
                   title="Open full size"
                 >
@@ -243,5 +278,16 @@ export function ImagePreviewModal({
         )}
       </DialogContent>
     </Dialog>
+    <CropDialog
+      open={cropTarget.length > 0}
+      onOpenChange={o => { if (!o) setCropTarget([]); }}
+      images={cropTarget}
+      batchId={batchId || ''}
+      onCropped={(imageId, newUrl) => {
+        const idx = imageIds?.indexOf(imageId) ?? -1;
+        if (idx >= 0) onImageUpdated?.(idx, newUrl);
+      }}
+    />
+    </>
   );
 }

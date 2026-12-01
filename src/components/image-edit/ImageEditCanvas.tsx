@@ -25,7 +25,10 @@ export function ImageEditCanvas({ imageUrl, onSave, onCancel }: ImageEditCanvasP
   const maskCanvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [imageLoaded, setImageLoaded] = useState(false);
-  const [imageObj, setImageObj] = useState<HTMLImageElement | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  // Working copy, capped in size so drawing stays fast on big phone photos
+  const [imageObj, setImageObj] = useState<HTMLCanvasElement | null>(null);
+  const naturalSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const [brushSize, setBrushSize] = useState(30);
   const [intensity, setIntensity] = useState(75);
   const [mode, setMode] = useState<EraseMode>('erase');
@@ -39,25 +42,51 @@ export function ImageEditCanvas({ imageUrl, onSave, onCancel }: ImageEditCanvasP
   
   const { isProcessing, processErase } = usePrecisionErase();
 
-  // Load image
+  // Load image: download through a signed URL into a local copy, then make a
+  // working copy no bigger than MAX_EDGE px (full-size phone photos froze the page)
   useEffect(() => {
     let alive = true;
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      if (!alive) return;
-      setImageObj(img);
-      setImageLoaded(true);
-    };
-    img.onerror = () => {
-      console.error('Failed to load image');
-    };
-    // Private bucket: load through a signed URL
-    resolveImageUrl(imageUrl).then(u => {
-      if (alive) img.src = u;
-    });
+    let objectUrl: string | null = null;
+    setImageLoaded(false);
+    setLoadError(null);
+    const timeout = setTimeout(() => {
+      if (alive) setLoadError('The photo is taking too long to load.');
+    }, 30000);
+    (async () => {
+      try {
+        const signed = await resolveImageUrl(imageUrl);
+        const res = await fetch(signed);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        if (!alive) return;
+        objectUrl = URL.createObjectURL(blob);
+        const img = new Image();
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve();
+          img.onerror = () => reject(new Error('Could not read the photo'));
+          img.src = objectUrl!;
+        });
+        if (!alive) return;
+        const MAX_EDGE = 2000;
+        const ratio = Math.min(1, MAX_EDGE / Math.max(img.naturalWidth, img.naturalHeight));
+        const work = document.createElement('canvas');
+        work.width = Math.round(img.naturalWidth * ratio);
+        work.height = Math.round(img.naturalHeight * ratio);
+        work.getContext('2d')?.drawImage(img, 0, 0, work.width, work.height);
+        naturalSizeRef.current = { w: img.naturalWidth, h: img.naturalHeight };
+        setImageObj(work);
+        setImageLoaded(true);
+      } catch (err) {
+        console.error('Failed to load image for editing', err);
+        if (alive) setLoadError('This photo could not be loaded for editing.');
+      } finally {
+        clearTimeout(timeout);
+      }
+    })();
     return () => {
       alive = false;
+      clearTimeout(timeout);
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [imageUrl]);
 
@@ -95,53 +124,25 @@ export function ImageEditCanvas({ imageUrl, onSave, onCancel }: ImageEditCanvasP
     return () => resizeObserver.disconnect();
   }, [imageObj]);
 
+  // Size the canvas once per photo (resizing it on every move was very slow)
+  useEffect(() => {
+    if (!canvasRef.current || !imageObj) return;
+    canvasRef.current.width = imageObj.width;
+    canvasRef.current.height = imageObj.height;
+  }, [imageObj, showPreview]);
+
   // Render canvas
   useEffect(() => {
-    if (!canvasRef.current || !maskCanvasRef.current || !imageObj) return;
+    if (!canvasRef.current || !imageObj) return;
 
     const canvas = canvasRef.current;
-    const maskCanvas = maskCanvasRef.current;
     const ctx = canvas.getContext('2d');
-    const maskCtx = maskCanvas.getContext('2d');
-    
-    if (!ctx || !maskCtx) return;
+    if (!ctx) return;
 
-    // Set canvas size to image size
-    canvas.width = imageObj.width;
-    canvas.height = imageObj.height;
-    maskCanvas.width = imageObj.width;
-    maskCanvas.height = imageObj.height;
-
-    // Draw image
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(imageObj, 0, 0);
 
-    // Draw mask strokes
-    maskCtx.fillStyle = 'black';
-    maskCtx.fillRect(0, 0, maskCanvas.width, maskCanvas.height);
-    maskCtx.fillStyle = 'white';
-    maskCtx.lineCap = 'round';
-    maskCtx.lineJoin = 'round';
-
     const allStrokes = currentStroke ? [...strokes, currentStroke] : strokes;
-    
-    for (const stroke of allStrokes) {
-      if (stroke.points.length === 0) continue;
-      
-      maskCtx.beginPath();
-      maskCtx.lineWidth = stroke.size;
-      maskCtx.strokeStyle = 'white';
-      
-      if (stroke.points.length === 1) {
-        maskCtx.arc(stroke.points[0].x, stroke.points[0].y, stroke.size / 2, 0, Math.PI * 2);
-        maskCtx.fill();
-      } else {
-        maskCtx.moveTo(stroke.points[0].x, stroke.points[0].y);
-        for (let i = 1; i < stroke.points.length; i++) {
-          maskCtx.lineTo(stroke.points[i].x, stroke.points[i].y);
-        }
-        maskCtx.stroke();
-      }
-    }
 
     // Overlay mask on image with semi-transparent red
     if (!showPreview && allStrokes.length > 0) {
@@ -247,10 +248,49 @@ export function ImageEditCanvas({ imageUrl, onSave, onCancel }: ImageEditCanvasP
     setShowPreview(false);
   };
 
+  // Mask at the photo's full size, built only when needed
+  const buildMaskDataUrl = (): string | null => {
+    if (!imageObj) return null;
+    const { w, h } = naturalSizeRef.current;
+    const k = w / imageObj.width;
+    const mask = maskCanvasRef.current || document.createElement('canvas');
+    mask.width = w;
+    mask.height = h;
+    const m = mask.getContext('2d');
+    if (!m) return null;
+    m.fillStyle = 'black';
+    m.fillRect(0, 0, w, h);
+    m.fillStyle = 'white';
+    m.strokeStyle = 'white';
+    m.lineCap = 'round';
+    m.lineJoin = 'round';
+    for (const stroke of strokes) {
+      if (stroke.points.length === 0) continue;
+      m.beginPath();
+      m.lineWidth = stroke.size * k;
+      if (stroke.points.length === 1) {
+        m.arc(stroke.points[0].x * k, stroke.points[0].y * k, (stroke.size * k) / 2, 0, Math.PI * 2);
+        m.fill();
+      } else {
+        m.moveTo(stroke.points[0].x * k, stroke.points[0].y * k);
+        for (let i = 1; i < stroke.points.length; i++) {
+          m.lineTo(stroke.points[i].x * k, stroke.points[i].y * k);
+        }
+        m.stroke();
+      }
+    }
+    const url = mask.toDataURL('image/png');
+    // Free the big buffer
+    mask.width = 1;
+    mask.height = 1;
+    return url;
+  };
+
   const handlePreview = async () => {
-    if (!maskCanvasRef.current || strokes.length === 0) return;
+    if (strokes.length === 0) return;
     
-    const maskDataUrl = maskCanvasRef.current.toDataURL('image/png');
+    const maskDataUrl = buildMaskDataUrl();
+    if (!maskDataUrl) return;
     const result = await processErase(imageUrl, maskDataUrl, intensity, mode);
     
     if (result) {
@@ -272,8 +312,16 @@ export function ImageEditCanvas({ imageUrl, onSave, onCancel }: ImageEditCanvasP
 
   if (!imageLoaded) {
     return (
-      <div className="flex items-center justify-center h-full">
-        <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+      <div className="flex flex-col items-center justify-center h-full gap-4 p-6 text-center">
+        {loadError ? (
+          <p className="text-sm text-muted-foreground">{loadError}</p>
+        ) : (
+          <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+        )}
+        <Button variant="outline" onClick={onCancel}>
+          <X className="h-4 w-4 mr-2" />
+          {loadError ? 'Close' : 'Cancel'}
+        </Button>
       </div>
     );
   }
@@ -390,9 +438,6 @@ export function ImageEditCanvas({ imageUrl, onSave, onCancel }: ImageEditCanvasP
             src={previewUrl}
             alt="Preview"
             className="max-w-full max-h-full object-contain"
-            style={{
-              transform: `scale(${scale})`,
-            }}
           />
         ) : (
           <canvas
