@@ -7,7 +7,6 @@ import type { CaptureSessionSummary } from '@/components/camera/MobileCaptureInt
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { hasGeneratedContent } from '@/lib/product-status';
-import { duplicateProduct } from '@/lib/duplicate-product';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { BatchList } from '@/components/batches/BatchList';
 import { BatchDetail } from '@/components/batches/BatchDetail';
@@ -2159,17 +2158,6 @@ const handleSelectBatch = useCallback((id: string) => {
                 toast.success(`Cleared the failed mark on ${productIds.length} product(s). Generated text kept.`);
               }}
               onEditProduct={setEditingProductId}
-              onDuplicateProduct={async (productId) => {
-                const toastId = toast.loading('Duplicating item…');
-                try {
-                  await duplicateProduct(productId);
-                  await refetchProducts();
-                  forceRefreshImages();
-                  toast.success('Item duplicated. The copy has "(copy)" in its title and no SKU yet.', { id: toastId });
-                } catch (e) {
-                  toast.error(e instanceof Error ? e.message : 'Could not duplicate the item', { id: toastId });
-                }
-              }}
               onDeleteProduct={async (productId) => {
                 await deleteProduct(productId);
                 setSelectedProductIds(prev => {

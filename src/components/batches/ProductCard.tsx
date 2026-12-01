@@ -1,6 +1,6 @@
 import { useState, memo } from 'react';
 import { StorageImg } from '@/components/StorageImg';
-import { Edit2, ImageIcon, Trash2, Eye, Sparkles, Undo2, Loader2, EyeOff, User, RefreshCw , Copy } from 'lucide-react';
+import { Edit2, ImageIcon, Trash2, Eye, Sparkles, Undo2, Loader2, EyeOff, User, RefreshCw  } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { StatusBadge } from '@/components/ui/status-badge';
@@ -35,8 +35,6 @@ interface ProductCardProps {
   onMarkAsPending?: () => void;
   // Hide functionality
   onHide?: () => void;
-  /** Duplicate this whole product (text + photos) */
-  onDuplicate?: () => Promise<void> | void;
   // Unhide functionality (for hidden products shown inline)
   onUnhide?: () => void;
   // Display index fallback for card numbering
@@ -65,7 +63,6 @@ function ProductCardImpl({
   onMarkAsUploaded,
   onMarkAsPending,
   onHide,
-  onDuplicate,
   onUnhide,
   displayIndex,
 }: ProductCardProps) {
@@ -73,7 +70,6 @@ function ProductCardImpl({
   const [previewIndex, setPreviewIndex] = useState(0);
   const [isDragOver, setIsDragOver] = useState(false);
   const [draggedImageUrl, setDraggedImageUrl] = useState<string | null>(null);
-  const [isDuplicating, setIsDuplicating] = useState(false);
   const [internalDragIndex, setInternalDragIndex] = useState<number | null>(null);
   const [internalDragOverIndex, setInternalDragOverIndex] = useState<number | null>(null);
 
@@ -421,25 +417,6 @@ function ProductCardImpl({
                 ) : (
                   <RefreshCw className="w-3 h-3" />
                 )}
-              </Button>
-            )}
-
-            {/* Duplicate the whole item */}
-            {onDuplicate && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={async (e) => {
-                  e.stopPropagation();
-                  if (isDuplicating) return;
-                  setIsDuplicating(true);
-                  try { await onDuplicate(); } finally { setIsDuplicating(false); }
-                }}
-                disabled={isDuplicating}
-                title="Duplicate this item (photos, title, description, price)"
-                className="px-2 text-muted-foreground hover:text-foreground"
-              >
-                {isDuplicating ? <Loader2 className="w-3 h-3 animate-spin" /> : <Copy className="w-3 h-3" />}
               </Button>
             )}
 
