@@ -1,6 +1,6 @@
 import { useState, useRef } from 'react';
 import { StorageImg } from '@/components/StorageImg';
-import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ImageIcon, Trash2, GripVertical, ZoomIn, Check, ChevronsUpDown, AlertTriangle, Eraser, Loader2, Undo2, Shirt, User, RefreshCw, Download, FolderDown, Crop, Sun } from 'lucide-react';
+import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ImageIcon, Trash2, GripVertical, ZoomIn, Check, ChevronsUpDown, AlertTriangle, Eraser, Loader2, Undo2, Shirt, User, RefreshCw, Download, FolderDown, Crop, Sun, Copy } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
@@ -19,6 +19,7 @@ import { downloadImage, downloadAllAsZip } from '@/lib/image-download';
 import { CropDialog, type CropTarget } from '@/components/image-edit/CropDialog';
 import { polishMany, restoreImageRow, getSavedPolishLevel } from '@/lib/polish-image';
 import { PolishLevelPopover } from '@/components/image-edit/PolishLevelPopover';
+import { duplicateImage } from '@/lib/duplicate-image';
 
 interface ImageGalleryProps {
   images: ProductImage[];
@@ -68,6 +69,20 @@ export function ImageGallery({
   const [isDownloadingAll, setIsDownloadingAll] = useState(false);
   const [cropTargets, setCropTargets] = useState<CropTarget[]>([]);
   const [polishingIds, setPolishingIds] = useState<Set<string>>(new Set());
+  const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
+
+  const handleDuplicate = async (image: ProductImage) => {
+    setDuplicatingId(image.id);
+    try {
+      await duplicateImage(image.id);
+      toast.success('Photo duplicated');
+      onImageAdded?.();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not duplicate the photo');
+    } finally {
+      setDuplicatingId(null);
+    }
+  };
   // Track original URLs for individual undo
   const originalUrlsRef = useRef<Map<string, string>>(new Map());
   
@@ -841,6 +856,24 @@ export function ImageGallery({
                         </Button>
                       </TooltipTrigger>
                       <TooltipContent>Crop</TooltipContent>
+                    </Tooltip>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7"
+                          onClick={() => handleDuplicate(image)}
+                          disabled={duplicatingId !== null}
+                        >
+                          {duplicatingId === image.id ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Copy className="w-4 h-4" />
+                          )}
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>Duplicate</TooltipContent>
                     </Tooltip>
                     <Tooltip>
                       <TooltipTrigger asChild>

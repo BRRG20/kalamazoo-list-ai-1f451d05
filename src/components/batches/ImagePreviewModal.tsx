@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { StorageImg } from '@/components/StorageImg';
-import { X, ChevronLeft, ChevronRight, ZoomIn, Pencil, Download, FolderDown, Loader2, Crop, Sun } from 'lucide-react';
+import { X, ChevronLeft, ChevronRight, ZoomIn, Pencil, Download, FolderDown, Loader2, Crop, Sun, Copy } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -15,6 +15,7 @@ import { CropDialog, type CropTarget } from '@/components/image-edit/CropDialog'
 import { resolveImageUrl } from '@/lib/storage-url';
 import { polishImageRow, restoreImageRow, polishPreview, getSavedPolishLevel, savePolishLevel } from '@/lib/polish-image';
 import { Slider } from '@/components/ui/slider';
+import { duplicateImage } from '@/lib/duplicate-image';
 
 interface ImagePreviewModalProps {
   images: string[];
@@ -25,6 +26,8 @@ interface ImagePreviewModalProps {
   productName?: string;
   /** Image row ids in the same order as images; enables Crop */
   imageIds?: string[];
+  /** Called after a photo is duplicated */
+  onImageAdded?: () => void;
   batchId?: string;
 }
 
@@ -37,10 +40,27 @@ export function ImagePreviewModal({
   productName,
   imageIds,
   batchId,
+  onImageAdded,
 }: ImagePreviewModalProps) {
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
   const [cropTarget, setCropTarget] = useState<CropTarget[]>([]);
   const [isPolishing, setIsPolishing] = useState(false);
+  const [isDuplicating, setIsDuplicating] = useState(false);
+
+  const handleDuplicate = async () => {
+    const id = imageIds?.[currentIndex];
+    if (!id) return;
+    setIsDuplicating(true);
+    try {
+      await duplicateImage(id);
+      toast.success('Photo duplicated (added after this one)');
+      onImageAdded?.();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not duplicate the photo');
+    } finally {
+      setIsDuplicating(false);
+    }
+  };
   // Live polish preview
   const [polishMode, setPolishMode] = useState(false);
   const [polishLevel, setPolishLevel] = useState(getSavedPolishLevel);
@@ -228,6 +248,19 @@ export function ImagePreviewModal({
                   >
                     <Crop className="h-4 w-4 mr-1" />
                     Crop
+                  </Button>
+                )}
+                {onImageAdded && imageIds?.[currentIndex] && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={handleDuplicate}
+                    disabled={isDuplicating}
+                    className="h-8 bg-background/60 hover:bg-background/80"
+                    title="Duplicate this photo"
+                  >
+                    {isDuplicating ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Copy className="h-4 w-4 mr-1" />}
+                    Duplicate
                   </Button>
                 )}
                 {onImageUpdated && imageIds?.[currentIndex] && (

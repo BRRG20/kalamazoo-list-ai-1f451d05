@@ -20,6 +20,8 @@ interface ProductCardProps {
   onReceiveImage?: (imageUrl: string, fromProductId: string) => void;
   onReorderImages?: (imageIds: string[]) => void;
   onUpdateImageUrl?: (imageId: string, newUrl: string) => void;
+  /** Photos added (e.g. duplicated): reload this product's photos */
+  onImagesChanged?: () => void;
   isDraggingImage?: boolean;
   // AI generation props
   onGenerateAI?: () => void;
@@ -50,6 +52,7 @@ function ProductCardImpl({
   onReceiveImage,
   onReorderImages,
   onUpdateImageUrl,
+  onImagesChanged,
   isDraggingImage,
   onGenerateAI,
   onUndoAI,
@@ -456,6 +459,7 @@ function ProductCardImpl({
       <ImagePreviewModal
         images={imageUrls}
         imageIds={images.map(img => img.id)}
+        onImageAdded={onImagesChanged}
         batchId={product.batch_id}
         initialIndex={previewIndex}
         open={previewOpen}

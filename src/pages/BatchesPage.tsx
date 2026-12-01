@@ -2476,6 +2476,12 @@ const handleSelectBatch = useCallback((id: string) => {
             batchId={selectedBatchId || ''}
             onClose={() => setEditingProductId(null)}
             onSave={handleSaveProduct}
+            onImagesChanged={async () => {
+              if (!editingProductId) return;
+              const imgs = await fetchImagesForProduct(editingProductId);
+              setEditingProductImages(imgs);
+              forceRefreshImages();
+            }}
             onUpdateImage={handleUpdateImage}
             onReorderImages={handleReorderImages}
             onDeleteImage={handleDeleteImageFromProduct}
