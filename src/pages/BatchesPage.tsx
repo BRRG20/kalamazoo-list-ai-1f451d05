@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
+import { prefetchImageUrls } from '@/lib/storage-url';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { supabase } from '@/integrations/supabase/client';
@@ -1563,7 +1564,8 @@ const handleSelectBatch = useCallback((id: string) => {
         },
         body: JSON.stringify({ 
           product, 
-          imageUrls,
+          // Photos are in a private bucket: send signed links the AI can open
+          imageUrls: await prefetchImageUrls(imageUrls),
           regenerateOnly: regenerateOnly === 'all' ? undefined : regenerateOnly
         }),
       });

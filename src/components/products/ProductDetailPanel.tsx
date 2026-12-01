@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { prefetchImageUrls } from '@/lib/storage-url';
 import { cn } from '@/lib/utils';
 import { 
   X, 
@@ -660,7 +661,7 @@ export function ProductDetailPanel({
               },
               body: JSON.stringify({
                 product: { ...product, ...updatedFormData },
-                imageUrls: images.slice(0, 2).map(img => img.url),
+                imageUrls: await prefetchImageUrls(images.slice(0, 2).map(img => img.url)),
               }),
             }
           );
@@ -706,7 +707,8 @@ export function ProductDetailPanel({
     setIsAnalyzingImages(true);
     
     try {
-      const imageUrls = images.slice(0, 4).map(img => img.url);
+      // Photos are in a private bucket: send signed links the AI can open
+      const imageUrls = await prefetchImageUrls(images.slice(0, 4).map(img => img.url));
       
       // analyze-images checks the user's login, so send the session token
       const { data: { session: analyzeSession } } = await supabase.auth.getSession();

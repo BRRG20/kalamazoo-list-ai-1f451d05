@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef } from 'react';
+import { prefetchImageUrls } from '@/lib/storage-url';
 import { toast } from 'sonner';
 import type { Product } from '@/types';
 import { useAIUndo, ProductAIState } from './use-ai-undo';
@@ -176,7 +177,8 @@ export function useAIGeneration({
               price: product.price,
               currency: product.currency,
             },
-            imageUrls,
+            // Photos are in a private bucket: send signed links the AI can open
+            imageUrls: await prefetchImageUrls(imageUrls),
           }),
         });
 
