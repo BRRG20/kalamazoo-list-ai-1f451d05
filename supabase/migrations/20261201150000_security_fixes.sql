@@ -49,8 +49,7 @@ USING (
   )
 );
 
--- Keep the bucket itself private
-UPDATE storage.buckets SET public = false WHERE id = 'product-images';
+-- (Bucket is already private; bucket settings are changed via Lovable's storage settings, not SQL.)
 
 ------------------------------------------------------------------------------
 -- 2. Public-schema rules that let everyone through
