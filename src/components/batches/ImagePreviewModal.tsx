@@ -238,19 +238,7 @@ export function ImagePreviewModal({
                 {currentIndex + 1} of {images.length}
               </span>
               <div className="flex items-center gap-2">
-                {onImageUpdated && imageIds?.[currentIndex] && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setCropTarget([{ id: imageIds[currentIndex], url: currentImage }])}
-                    className="h-8 bg-background/60 hover:bg-background/80"
-                    title="Crop"
-                  >
-                    <Crop className="h-4 w-4 mr-1" />
-                    Crop
-                  </Button>
-                )}
-                {onImageAdded && imageIds?.[currentIndex] && (
+                {imageIds?.[currentIndex] && (
                   <Button
                     variant="ghost"
                     size="sm"
@@ -261,6 +249,18 @@ export function ImagePreviewModal({
                   >
                     {isDuplicating ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Copy className="h-4 w-4 mr-1" />}
                     Duplicate
+                  </Button>
+                )}
+                {onImageUpdated && imageIds?.[currentIndex] && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setCropTarget([{ id: imageIds[currentIndex], url: currentImage }])}
+                    className="h-8 bg-background/60 hover:bg-background/80"
+                    title="Crop"
+                  >
+                    <Crop className="h-4 w-4 mr-1" />
+                    Crop
                   </Button>
                 )}
                 {onImageUpdated && imageIds?.[currentIndex] && (
