@@ -497,6 +497,7 @@ export function BatchDetail({
     // Mark the key immediately to prevent duplicate fetches
     lastFetchedRef.current = fetchKey;
 
+    let finished = false;
     const fetchAllImages = async () => {
       setImagesLoading(true);
 
@@ -537,6 +538,7 @@ export function BatchDetail({
         console.error('Error fetching images:', error);
         lastFetchedRef.current = '';
       } finally {
+        finished = true;
         if (!cancelled) {
           setImagesLoading(false);
         }
@@ -547,6 +549,13 @@ export function BatchDetail({
 
     return () => {
       cancelled = true;
+      // If this load was cut short (e.g. the product list refreshed), forget
+      // the key so the next run fetches again. Previously the next run saw the
+      // same key, skipped fetching, and "loading" stayed on forever - photos
+      // never appeared and Birds Eye stayed disabled.
+      if (!finished) {
+        lastFetchedRef.current = '';
+      }
     };
   }, [batch.id, products]);
 
@@ -558,16 +567,24 @@ export function BatchDetail({
   // Listen for external force refresh trigger via imageRefreshKey.
   // Same cancelled-flag guard as the main fetch effect so a stale refresh
   // can't overwrite freshly-loaded data if the user switches batches mid-flight.
+  const productsForRefreshRef = useRef(products);
+  productsForRefreshRef.current = products;
+  const batchIdForRefreshRef = useRef(batch.id);
+  batchIdForRefreshRef.current = batch.id;
   useEffect(() => {
     if (imageRefreshKey && imageRefreshKey > 0) {
       let cancelled = false;
+      // Read latest values via refs: re-running this whole reload on every
+      // product-list change caused repeated full-batch reloads (slow).
+      const products = productsForRefreshRef.current;
+      const batchId = batchIdForRefreshRef.current;
 
       lastFetchedRef.current = '';
       setImagesLoading(true);
 
       const fetchAllImages = async () => {
         try {
-          const { data, error } = await fetchAllBatchImageRows(batch.id);
+          const { data, error } = await fetchAllBatchImageRows(batchId);
 
           if (cancelled) return;
 
@@ -596,7 +613,8 @@ export function BatchDetail({
 
           if (cancelled) return;
           setProductImages(imagesMap);
-          lastFetchedRef.current = `${batch.id}:${products.length}`;
+          // Same key format as the main loader so it doesn't immediately reload again
+          lastFetchedRef.current = `${batchId}:${products.map(p => p.id).join(',')}`;
         } finally {
           if (!cancelled) {
             setImagesLoading(false);
@@ -607,9 +625,10 @@ export function BatchDetail({
 
       return () => {
         cancelled = true;
+        setImagesLoading(false);
       };
     }
-  }, [imageRefreshKey, batch.id, products]);
+  }, [imageRefreshKey]);
 
   // Manual refresh function to force reload images - uses same efficient single query.
   // Snapshot `batch.id` at the start so if the user switches batches while the
@@ -670,7 +689,9 @@ export function BatchDetail({
   };
 
   // Manual sync: refresh products + images from server
-  const handleManualSync = useCallback(async () => {
+  // Plain function (not useCallback): a memoised version kept the first
+  // render's empty product list, so "Sync" never reloaded any images.
+  const handleManualSync = async () => {
     setIsSyncing(true);
     try {
       console.log('[SYNC] Manual sync started');
@@ -691,7 +712,7 @@ export function BatchDetail({
     } finally {
       setIsSyncing(false);
     }
-  }, [onRefreshProducts]);
+  };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>, addToUnassigned: boolean = false) => {
     const files = e.target.files;
