@@ -1,4 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
+import { StorageImg } from '@/components/StorageImg';
+import { resolveImageUrl } from '@/lib/storage-url';
 import { Eraser, Paintbrush, Minus, Plus, RotateCcw, Check, X, Eye, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Slider } from '@/components/ui/slider';
@@ -39,16 +41,24 @@ export function ImageEditCanvas({ imageUrl, onSave, onCancel }: ImageEditCanvasP
 
   // Load image
   useEffect(() => {
+    let alive = true;
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
+      if (!alive) return;
       setImageObj(img);
       setImageLoaded(true);
     };
     img.onerror = () => {
       console.error('Failed to load image');
     };
-    img.src = imageUrl;
+    // Private bucket: load through a signed URL
+    resolveImageUrl(imageUrl).then(u => {
+      if (alive) img.src = u;
+    });
+    return () => {
+      alive = false;
+    };
   }, [imageUrl]);
 
   // Calculate canvas dimensions and scale
@@ -376,7 +386,7 @@ export function ImageEditCanvas({ imageUrl, onSave, onCancel }: ImageEditCanvasP
         className="flex-1 min-h-0 overflow-hidden relative bg-muted/30 flex items-center justify-center"
       >
         {showPreview && previewUrl ? (
-          <img
+          <StorageImg
             src={previewUrl}
             alt="Preview"
             className="max-w-full max-h-full object-contain"

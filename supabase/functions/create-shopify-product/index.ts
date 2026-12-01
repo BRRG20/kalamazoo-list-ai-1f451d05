@@ -1,4 +1,5 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { signImageUrl, signImageUrls } from "../_shared/storage-url.ts";
 import { verifyAuth, unauthorizedResponse, corsHeaders } from "../_shared/auth.ts";
 
 // Input validation constants
@@ -291,7 +292,8 @@ serve(async (req) => {
             storeUrl,
             shopifyAccessToken,
             shopifyProductId,
-            img.url,
+            // Private bucket: Shopify needs a signed link to download the photo
+            await signImageUrl(img.url),
             i // Use array index for position to ensure correct order
           );
 

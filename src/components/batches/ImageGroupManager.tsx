@@ -1,4 +1,5 @@
 import React, { useState, useCallback } from 'react';
+import { StorageImg } from '@/components/StorageImg';
 import {
   DndContext,
   DragOverlay,
@@ -671,7 +672,7 @@ export function ImageGroupManager({
       }}>
         {activeImageUrl ? (
           <div className="w-20 h-20 rounded-lg overflow-hidden shadow-2xl ring-2 ring-primary border-2 border-background rotate-3 scale-110">
-            <img
+            <StorageImg
               src={activeImageUrl}
               alt="Dragging"
               className="w-full h-full object-cover"

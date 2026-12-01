@@ -1,4 +1,5 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { signImageUrl, signImageUrls } from "../_shared/storage-url.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const corsHeaders = {
@@ -709,7 +710,7 @@ The input image is your ONLY reference for the garment. Copy it EXACTLY - especi
             {
               type: 'image_url',
               image_url: {
-                url: garmentImageUrl
+                url: await signImageUrl(garmentImageUrl)
               }
             }
           ]

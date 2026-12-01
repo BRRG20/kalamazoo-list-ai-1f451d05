@@ -1,4 +1,5 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { signImageUrl, signImageUrls } from "../_shared/storage-url.ts";
 import { verifyAuth, unauthorizedResponse, corsHeaders } from "../_shared/auth.ts";
 
 const MAX_IMAGES = 500;
@@ -148,10 +149,13 @@ Return a JSON array with imageIndex and groupNumber for each image.`
     }
   ];
 
+  // Private bucket: send signed links to the AI, but keep returning the
+  // original URLs (the app matches results by them)
+  const fetchableUrls = await signImageUrls(imageUrls);
   for (let i = 0; i < imageUrls.length; i++) {
     content.push({
       type: "image_url",
-      image_url: { url: imageUrls[i] }
+      image_url: { url: fetchableUrls[i] }
     });
   }
 

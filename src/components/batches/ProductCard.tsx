@@ -1,4 +1,5 @@
 import { useState, memo } from 'react';
+import { StorageImg } from '@/components/StorageImg';
 import { Edit2, ImageIcon, Trash2, Eye, Sparkles, Undo2, Loader2, EyeOff, User, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -166,7 +167,7 @@ function ProductCardImpl({
         <div className="aspect-square bg-muted relative group">
           {thumbnail ? (
             <>
-              <img
+              <StorageImg
                 src={thumbnail}
                 alt={product.title || 'Product image'}
                 className="w-full h-full object-cover cursor-pointer"
@@ -273,7 +274,7 @@ function ProductCardImpl({
                     onClick={(e) => handleImageClick(e, idx)}
                     title={`Drag to reorder • Click to preview`}
                   >
-                    <img
+                    <StorageImg
                       src={img.url}
                       alt={`Image ${idx + 1}`}
                       className="w-full h-full object-cover rounded pointer-events-none"

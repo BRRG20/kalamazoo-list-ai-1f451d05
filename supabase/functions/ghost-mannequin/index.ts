@@ -1,4 +1,5 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { signImageUrl, signImageUrls } from "../_shared/storage-url.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -131,7 +132,9 @@ serve(async (req) => {
       throw new Error('LOVABLE_API_KEY is not configured');
     }
 
-    const { imageUrl }: RequestBody = await req.json();
+    const { imageUrl: rawImageUrl }: RequestBody = await req.json();
+    // Private bucket: give the AI a signed link it can actually open
+    const imageUrl = await signImageUrl(rawImageUrl);
     
     if (!imageUrl) {
       throw new Error('imageUrl is required');

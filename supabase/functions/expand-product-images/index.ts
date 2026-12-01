@@ -1,4 +1,5 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { signImageUrl, signImageUrls } from "../_shared/storage-url.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const corsHeaders = {
@@ -328,7 +329,7 @@ async function generateExpansionImage(
             role: 'user',
             content: [
               { type: 'text', text: shotType.prompt },
-              { type: 'image_url', image_url: { url: sourceImageUrl } }
+              { type: 'image_url', image_url: { url: await signImageUrl(sourceImageUrl) } }
             ]
           }
         ],

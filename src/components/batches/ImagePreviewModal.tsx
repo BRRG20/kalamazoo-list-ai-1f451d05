@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { StorageImg } from '@/components/StorageImg';
 import { X, ChevronLeft, ChevronRight, ZoomIn, Pencil, Download, FolderDown, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -185,7 +186,7 @@ export function ImagePreviewModal({
 
             {/* Main image */}
             <div className="flex items-center justify-center min-h-[50vh] max-h-[80vh] p-12">
-              <img
+              <StorageImg
                 src={currentImage}
                 alt={`Image ${currentIndex + 1}`}
                 className="max-w-full max-h-[75vh] object-contain rounded-lg shadow-lg"
@@ -228,7 +229,7 @@ export function ImagePreviewModal({
                           : 'border-border hover:border-primary/50 opacity-70 hover:opacity-100'
                       }`}
                     >
-                      <img
+                      <StorageImg
                         src={url}
                         alt={`Thumbnail ${index + 1}`}
                         className="w-full h-full object-cover"

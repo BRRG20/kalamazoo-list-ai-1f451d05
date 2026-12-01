@@ -1,4 +1,5 @@
 import { useState, useRef } from 'react';
+import { StorageImg } from '@/components/StorageImg';
 import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ImageIcon, Trash2, GripVertical, ZoomIn, Check, ChevronsUpDown, AlertTriangle, Eraser, Loader2, Undo2, Shirt, User, RefreshCw, Download, FolderDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -643,7 +644,7 @@ export function ImageGallery({
                   </div>
                 ) : (
                   <>
-                    <img
+                    <StorageImg
                       src={image.url}
                       alt={`Product image ${index + 1}`}
                       className="w-full h-full object-cover"
@@ -867,7 +868,7 @@ export function ImageGallery({
                 </Button>
               )}
               
-              <img
+              <StorageImg
                 src={previewImage.url}
                 alt="Preview"
                 className="w-full h-auto max-h-[80vh] object-contain rounded"

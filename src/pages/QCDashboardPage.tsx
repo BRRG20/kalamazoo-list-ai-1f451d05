@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { StorageImg } from '@/components/StorageImg';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { Button } from '@/components/ui/button';
@@ -72,7 +73,7 @@ function ProductQCCard({
       
       <div className="w-12 h-12 rounded bg-muted overflow-hidden flex-shrink-0">
         {imageUrl ? (
-          <img src={imageUrl} alt="" className="w-full h-full object-cover" />
+          <StorageImg src={imageUrl} alt="" className="w-full h-full object-cover" />
         ) : (
           <div className="w-full h-full bg-muted-foreground/20" />
         )}

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { StorageImg } from '@/components/StorageImg';
 import { useSortable } from '@dnd-kit/sortable';
 import { useDroppable } from '@dnd-kit/core';
 import { CSS } from '@dnd-kit/utilities';
@@ -88,7 +89,7 @@ function SortableImage({ url, isSelected, onToggleSelect, index, onPreview, onDe
       )}
       onClick={handleImageClick}
     >
-      <img
+      <StorageImg
         src={url}
         alt={`Image ${index + 1}`}
         className="w-full h-full object-cover"
@@ -347,7 +348,7 @@ export function ImageGroupCard({
                         }}
                         className="aspect-square rounded overflow-hidden border border-border hover:border-primary transition-colors"
                       >
-                        <img src={url} alt="" className="w-full h-full object-cover" />
+                        <StorageImg src={url} alt="" className="w-full h-full object-cover" />
                       </button>
                     ))}
                   </div>

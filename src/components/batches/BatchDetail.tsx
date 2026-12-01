@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
+import { StorageImg } from '@/components/StorageImg';
 import { fetchAllBatchImageRows } from '@/lib/fetch-batch-images';
 import { cn } from '@/lib/utils';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
@@ -1232,7 +1233,7 @@ export function BatchDetail({
             <div className="flex flex-wrap gap-2 max-h-32 overflow-y-auto">
               {pendingImageUrls.map((url, index) => (
                 <div key={index} className="relative group">
-                  <img
+                  <StorageImg
                     src={url}
                     alt={`Pending ${index + 1}`}
                     className="w-14 h-14 object-cover rounded border border-border"

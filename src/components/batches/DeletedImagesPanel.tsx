@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { StorageImg } from '@/components/StorageImg';
 import { formatDistanceToNow } from 'date-fns';
 import { Trash2, RotateCcw, AlertTriangle, ImageIcon, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -134,7 +135,7 @@ export function DeletedImagesPanel({
                     className="relative group bg-muted/50 rounded-lg border border-border overflow-hidden"
                   >
                     <div className="aspect-square">
-                      <img
+                      <StorageImg
                         src={image.url}
                         alt="Deleted image"
                         className="w-full h-full object-cover opacity-60"

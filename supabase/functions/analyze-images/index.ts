@@ -1,4 +1,5 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { signImageUrl, signImageUrls } from "../_shared/storage-url.ts";
 import { verifyAuth, unauthorizedResponse, corsHeaders } from "../_shared/auth.ts";
 
 // Input validation
@@ -119,7 +120,9 @@ serve(async (req) => {
       return unauthorizedResponse(authResult.error);
     }
 
-    const { imageUrls } = await req.json();
+    const { imageUrls: rawImageUrls } = await req.json();
+    // Private bucket: give the AI signed links it can actually open
+    const imageUrls = Array.isArray(rawImageUrls) ? await signImageUrls(rawImageUrls) : rawImageUrls;
     
     // Validate inputs
     const validation = validateImageUrls(imageUrls);

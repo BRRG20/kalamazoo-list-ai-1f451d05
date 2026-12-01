@@ -1,4 +1,5 @@
 import { useState, useMemo, useCallback, memo, useRef, useEffect } from 'react';
+import { StorageImg } from '@/components/StorageImg';
 import { FixedSizeGrid as Grid } from 'react-window';
 import { X, ZoomIn, Check, Undo2, Trash2, Loader2, Search, Filter, AlertTriangle, Plus, CheckSquare, Combine, ArrowUp } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -118,7 +119,7 @@ const ImageTile = memo(function ImageTile({
           </button>
         </div>
       ) : (
-        <img
+        <StorageImg
           src={image.thumb_url || image.url}
           alt={`Image ${imgIndex + 1}`}
           loading="lazy"
@@ -1542,7 +1543,7 @@ export function BirdsEyeView({
             <DialogTitle>Image Preview</DialogTitle>
           </VisuallyHidden>
           {previewImage && (
-            <img
+            <StorageImg
               src={previewImage}
               alt="Preview"
               className="w-full h-auto max-h-[85vh] object-contain rounded"

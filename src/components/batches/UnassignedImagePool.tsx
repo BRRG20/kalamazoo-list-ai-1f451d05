@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useCallback, memo } from 'react';
+import { StorageImg } from '@/components/StorageImg';
 import { useDroppable } from '@dnd-kit/core';
 import { FixedSizeGrid as Grid } from 'react-window';
 import { toast } from 'sonner';
@@ -78,7 +79,7 @@ const ImageCell = memo(function ImageCell({
       )}
       onClick={handleClick}
     >
-      <img
+      <StorageImg
         src={url}
         alt={`Unassigned ${index + 1}`}
         className="w-full h-full object-cover"

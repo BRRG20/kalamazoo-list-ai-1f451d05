@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { resolveImageUrl } from '@/lib/storage-url';
 
 /**
  * Downloads an image at full quality without any compression or resizing.
@@ -7,7 +8,7 @@ import JSZip from 'jszip';
 export async function downloadImage(imageUrl: string, filename?: string): Promise<void> {
   try {
     // Fetch the original image as a blob (no compression, no resizing)
-    const response = await fetch(imageUrl, {
+    const response = await fetch(await resolveImageUrl(imageUrl), {
       mode: 'cors',
       cache: 'no-cache',
     });
@@ -82,7 +83,7 @@ export async function downloadAllAsZip(
   // Fetch all images in parallel
   const fetchPromises = imageUrls.map(async (url, index) => {
     try {
-      const response = await fetch(url, {
+      const response = await fetch(await resolveImageUrl(url), {
         mode: 'cors',
         cache: 'no-cache',
       });
