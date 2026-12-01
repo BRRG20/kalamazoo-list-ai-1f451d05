@@ -6,6 +6,9 @@ import {
   addCapturedShot,
   removeCapturedShot,
   closeCaptureGroup,
+  setGroupMeasurements,
+  hasMeasurements,
+  type Measurements,
   endCaptureSession,
   getSessionShotStatus,
   subscribeCaptureQueue,
@@ -13,6 +16,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
+import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 
 interface CapturedImage {
@@ -72,6 +76,10 @@ export function MobileCaptureInterface({
   const closedGroupsRef = useRef<Set<number>>(new Set());
   const [closedGroupCount, setClosedGroupCount] = useState(0);
   const [shotStatus, setShotStatus] = useState<Map<string, 'pending' | 'uploaded'>>(new Map());
+  // Measurements typed per item (keyed by item index)
+  const [measurements, setMeasurements] = useState<Record<number, Measurements>>({});
+  const measurementsRef = useRef<Record<number, Measurements>>({});
+  const measurementTimers = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
 
   // Get the right type array based on mode
   const shotTypes = mode === 'quick-product-batch' ? quickBatchTypes : quickProductTypes;
@@ -90,6 +98,10 @@ export function MobileCaptureInterface({
       closedGroupsRef.current = new Set();
       setClosedGroupCount(0);
       setShotStatus(new Map());
+      setMeasurements({});
+      measurementsRef.current = {};
+      Object.values(measurementTimers.current).forEach(clearTimeout);
+      measurementTimers.current = {};
       sessionIdRef.current = null;
       sessionReadyRef.current = startCaptureSession(batchId, mode).then(id => {
         sessionIdRef.current = id;
@@ -137,6 +149,65 @@ export function MobileCaptureInterface({
     const sessionId = sessionIdRef.current ?? (await sessionReadyRef.current!);
     await closeCaptureGroup(sessionId, batchId, groupIndex);
   }, [batchId]);
+
+  // Save an item's measurements (debounced while typing)
+  const saveMeasurementsNow = useCallback(async (groupIndex: number) => {
+    if (measurementTimers.current[groupIndex]) {
+      clearTimeout(measurementTimers.current[groupIndex]);
+      delete measurementTimers.current[groupIndex];
+    }
+    const m = measurementsRef.current[groupIndex];
+    if (!m) return;
+    try {
+      const sessionId = sessionIdRef.current ?? (await sessionReadyRef.current!);
+      await setGroupMeasurements(sessionId, batchId, groupIndex, m);
+    } catch (err) {
+      console.error('[Camera] Could not save measurements', err);
+      toast.error('Could not save those measurements. Please try again.');
+    }
+  }, [batchId]);
+
+  const updateMeasurement = useCallback((groupIndex: number, field: keyof Measurements, value: string) => {
+    const next = { ...(measurementsRef.current[groupIndex] || {}), [field]: value };
+    measurementsRef.current = { ...measurementsRef.current, [groupIndex]: next };
+    setMeasurements(measurementsRef.current);
+    if (measurementTimers.current[groupIndex]) clearTimeout(measurementTimers.current[groupIndex]);
+    measurementTimers.current[groupIndex] = setTimeout(() => { void saveMeasurementsNow(groupIndex); }, 600);
+  }, [saveMeasurementsNow]);
+
+  const flushAllMeasurements = useCallback(async () => {
+    const pending = Object.keys(measurementTimers.current).map(Number);
+    for (const g of pending) await saveMeasurementsNow(g);
+  }, [saveMeasurementsNow]);
+
+  const renderMeasurementFields = (groupIndex: number) => {
+    const m = measurements[groupIndex] || {};
+    const fields: { key: keyof Measurements; label: string }[] = [
+      { key: 'pitToPit', label: 'Pit to pit' },
+      { key: 'shoulderToWaist', label: 'Shoulder to waist' },
+      { key: 'shoulderToCuff', label: 'Shoulder to cuff' },
+    ];
+    return (
+      <div className="mt-2">
+        <p className="text-[11px] text-muted-foreground mb-1">Measurements in inches (optional, fill in any)</p>
+        <div className="grid grid-cols-3 gap-2">
+          {fields.map(f => (
+            <label key={f.key} className="flex flex-col gap-0.5">
+              <span className="text-[10px] font-medium text-muted-foreground">{f.label}</span>
+              <Input
+                value={m[f.key] || ''}
+                onChange={e => updateMeasurement(groupIndex, f.key, e.target.value)}
+                onBlur={() => { void saveMeasurementsNow(groupIndex); }}
+                inputMode="decimal"
+                placeholder="e.g. 22"
+                className="h-8 text-sm px-2"
+              />
+            </label>
+          ))}
+        </div>
+      </div>
+    );
+  };
 
   const handleCapture = useCallback(() => {
     fileInputRef.current?.click();
@@ -287,21 +358,25 @@ export function MobileCaptureInterface({
   const handleNextItem = useCallback(() => {
     const count = capturedImages.filter(img => img.productIndex === currentProductIndex).length;
     if (count === 0) return;
+    void saveMeasurementsNow(currentProductIndex);
     void closeGroup(currentProductIndex);
     setCurrentProductIndex(prev => prev + 1);
     toast.success(`Item ${currentProductIndex + 1} saved (${count} photo${count !== 1 ? 's' : ''})`);
-  }, [capturedImages, currentProductIndex, closeGroup]);
+  }, [capturedImages, currentProductIndex, closeGroup, saveMeasurementsNow]);
 
   const handleComplete = useCallback(async () => {
     if (isSaving) return; // Prevent double-tap
     setIsSaving(true);
     try {
       const sessionId = sessionIdRef.current ?? (await sessionReadyRef.current!);
+      await flushAllMeasurements();
       const hasCurrent = capturedImages.some(img => img.productIndex === currentProductIndex);
+      const currentHasMeasurements = hasMeasurements(measurementsRef.current[currentProductIndex]);
       // Finish the last item. In plain batch mode this only happens if you used
       // "Next item" at least once; otherwise the photos stay unassigned for
       // AI Smart Match / Auto-group, as before.
-      if (hasCurrent && (mode !== 'batch' || closedGroupsRef.current.size > 0)) {
+      // Typing measurements for an item also makes it a product.
+      if (hasCurrent && (mode !== 'batch' || closedGroupsRef.current.size > 0 || currentHasMeasurements)) {
         await closeGroup(currentProductIndex);
       }
       await endCaptureSession(sessionId);
@@ -322,7 +397,7 @@ export function MobileCaptureInterface({
     } finally {
       setIsSaving(false);
     }
-  }, [isSaving, capturedImages, currentProductIndex, mode, closeGroup, batchId, onClose, onSessionDone]);
+  }, [isSaving, capturedImages, currentProductIndex, mode, closeGroup, batchId, onClose, onSessionDone, flushAllMeasurements]);
 
   if (!isOpen) return null;
 
@@ -529,6 +604,8 @@ export function MobileCaptureInterface({
                         {mode === 'quick-product-batch' ? `${productImages.length}/4 shots` : `${productImages.length} photo${productImages.length !== 1 ? 's' : ''}`}
                       </span>
                     </div>
+                    {renderMeasurementFields(productIdx)}
+                    <div className="h-2" />
                     <div className="grid grid-cols-4 gap-2">
                       {productImages.map((image) => (
                         <div 
@@ -588,6 +665,8 @@ export function MobileCaptureInterface({
                 );
               })
             ) : (
+              <>
+              <div className="border border-border rounded-lg p-3">{renderMeasurementFields(0)}</div>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 {capturedImages.map((image) => (
                   <div 
@@ -650,6 +729,7 @@ export function MobileCaptureInterface({
                   </div>
                 ))}
               </div>
+              </>
             )}
           </div>
         )}
