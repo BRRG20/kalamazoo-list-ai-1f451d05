@@ -41,8 +41,10 @@ import {
   User,
   Wand2,
   Square,
-  Crop
+  Crop,
+  Sun
 } from 'lucide-react';
+import { polishMany, restoreImageRow } from '@/lib/polish-image';
 import { CropDialog, type CropTarget } from '@/components/image-edit/CropDialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -336,6 +338,58 @@ export function BatchDetail({
   const [bgRemovalOptions, setBgRemovalOptions] = useState<BackgroundRemovalOptions>({ secondPass: false, shadow: 'none' });
   const [imagesPerProduct, setImagesPerProduct] = useState(settings?.default_images_per_product || 9);
   const [productImages, setProductImages] = useState<Record<string, ProductImage[]>>({});
+
+  const [polishProgress, setPolishProgress] = useState<{ done: number; total: number } | null>(null);
+  const [polishUndo, setPolishUndo] = useState<{ id: string; originalUrl: string; newUrl: string }[]>([]);
+
+  const setImageUrlLocally = useCallback((imageId: string, url: string) => {
+    setProductImages(prev => {
+      const updated = { ...prev };
+      for (const pid of Object.keys(updated)) {
+        updated[pid] = updated[pid].map(img =>
+          img.id === imageId ? { ...img, url, thumb_url: null } : img
+        );
+      }
+      return updated;
+    });
+  }, []);
+
+  const handleBulkPolish = useCallback(async () => {
+    const items: { id: string; url: string }[] = [];
+    for (const pid of selectedProductIds) {
+      for (const img of productImages[pid] || []) items.push({ id: img.id, url: img.url });
+    }
+    if (items.length === 0) {
+      toast.error('No photos in the selected products');
+      return;
+    }
+    setPolishProgress({ done: 0, total: items.length });
+    const { changed, failed } = await polishMany(items, batch.id, (done, total, item) => {
+      setPolishProgress({ done, total });
+      if (item) setImageUrlLocally(item.id, item.newUrl);
+    });
+    setPolishProgress(null);
+    setPolishUndo(changed);
+    if (changed.length > 0) {
+      toast.success(`Polished ${changed.length} photo${changed.length > 1 ? 's' : ''}${failed ? ` (${failed} failed)` : ''}`);
+    } else {
+      toast.error('Polish failed. Please try again.');
+    }
+  }, [selectedProductIds, productImages, batch.id, setImageUrlLocally]);
+
+  const handleUndoPolish = useCallback(async () => {
+    const entries = polishUndo;
+    if (entries.length === 0) return;
+    let restored = 0;
+    for (const e of entries) {
+      if (await restoreImageRow(e.id, e.originalUrl)) {
+        setImageUrlLocally(e.id, e.originalUrl);
+        restored++;
+      }
+    }
+    setPolishUndo([]);
+    toast.success(`Undid polish on ${restored} photo${restored !== 1 ? 's' : ''}`);
+  }, [polishUndo, setImageUrlLocally]);
   const [imagesLoading, setImagesLoading] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -2057,6 +2111,41 @@ export function BatchDetail({
                       <Crop className="w-4 h-4 mr-1" />
                       Crop ({selectedProductIds.size})
                     </Button>
+
+                    {/* Polish: brighter, cleaner background, more vibrant (no AI) */}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      type="button"
+                      disabled={!!polishProgress || isRemovingBg || isGhostProcessing}
+                      onClick={handleBulkPolish}
+                      title="Brighter, cleaner background, more vibrant. No AI, texture kept."
+                      className="text-amber-600 hover:text-amber-700 hover:bg-amber-50"
+                    >
+                      {polishProgress ? (
+                        <>
+                          <Loader2 className="w-4 h-4 mr-1 animate-spin" />
+                          {polishProgress.done}/{polishProgress.total}
+                        </>
+                      ) : (
+                        <>
+                          <Sun className="w-4 h-4 mr-1" />
+                          Polish ({selectedProductIds.size})
+                        </>
+                      )}
+                    </Button>
+                    {polishUndo.length > 0 && !polishProgress && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        type="button"
+                        onClick={handleUndoPolish}
+                        className="text-orange-600 hover:text-orange-700 hover:bg-orange-50"
+                      >
+                        <Undo2 className="w-4 h-4 mr-1" />
+                        Undo Polish ({polishUndo.length})
+                      </Button>
+                    )}
 
                     {/* Ghost Mannequin button */}
                     <Tooltip>

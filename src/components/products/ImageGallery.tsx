@@ -1,6 +1,6 @@
 import { useState, useRef } from 'react';
 import { StorageImg } from '@/components/StorageImg';
-import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ImageIcon, Trash2, GripVertical, ZoomIn, Check, ChevronsUpDown, AlertTriangle, Eraser, Loader2, Undo2, Shirt, User, RefreshCw, Download, FolderDown, Crop } from 'lucide-react';
+import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ImageIcon, Trash2, GripVertical, ZoomIn, Check, ChevronsUpDown, AlertTriangle, Eraser, Loader2, Undo2, Shirt, User, RefreshCw, Download, FolderDown, Crop, Sun } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { downloadImage, downloadAllAsZip } from '@/lib/image-download';
 import { CropDialog, type CropTarget } from '@/components/image-edit/CropDialog';
+import { polishMany, restoreImageRow } from '@/lib/polish-image';
 
 interface ImageGalleryProps {
   images: ProductImage[];
@@ -65,6 +66,7 @@ export function ImageGallery({
   const [deletingImages, setDeletingImages] = useState(false);
   const [isDownloadingAll, setIsDownloadingAll] = useState(false);
   const [cropTargets, setCropTargets] = useState<CropTarget[]>([]);
+  const [polishingIds, setPolishingIds] = useState<Set<string>>(new Set());
   // Track original URLs for individual undo
   const originalUrlsRef = useRef<Map<string, string>>(new Map());
   
@@ -277,6 +279,46 @@ export function ImageGallery({
       originalUrlsRef.current.set(imageId, previousUrl);
     }
     onUpdateImage(imageId, { url: newUrl, thumb_url: null } as Partial<ProductImage>);
+  };
+
+  // Polish: brighten / clean background / vibrance, no AI (texture kept)
+  const handlePolish = async (targets: ProductImage[]) => {
+    if (targets.length === 0) return;
+    setPolishingIds(new Set(targets.map(t => t.id)));
+    const toastId = toast.loading(`Polishing ${targets.length} photo${targets.length > 1 ? 's' : ''}…`);
+    const { changed, failed } = await polishMany(
+      targets.map(t => ({ id: t.id, url: t.url })),
+      batchId,
+      (done, total, item) => {
+        if (item) {
+          if (!originalUrlsRef.current.has(item.id)) originalUrlsRef.current.set(item.id, item.originalUrl);
+          onUpdateImage(item.id, { url: item.newUrl, thumb_url: null } as Partial<ProductImage>);
+          setPolishingIds(prev => { const n = new Set(prev); n.delete(item.id); return n; });
+        }
+        if (total > 1) toast.loading(`Polishing ${done}/${total}…`, { id: toastId });
+      }
+    );
+    setPolishingIds(new Set());
+    toast.dismiss(toastId);
+    if (changed.length > 0) {
+      toast.success(`Polished ${changed.length} photo${changed.length > 1 ? 's' : ''}${failed ? ` (${failed} failed)` : ''}`, {
+        action: {
+          label: 'Undo',
+          onClick: async () => {
+            for (const c of changed) {
+              if (await restoreImageRow(c.id, c.originalUrl)) {
+                onUpdateImage(c.id, { url: c.originalUrl, thumb_url: null } as Partial<ProductImage>);
+                if (originalUrlsRef.current.get(c.id) === c.originalUrl) originalUrlsRef.current.delete(c.id);
+              }
+            }
+            toast.success('Polish undone');
+          },
+        },
+        duration: 8000,
+      });
+    } else {
+      toast.error('Polish failed. Please try again.');
+    }
   };
 
   const handleModelTryOn = (imageId: string) => {
@@ -584,6 +626,33 @@ export function ImageGallery({
           </div>
         )}
 
+        {/* Polish selected photos */}
+        {selectedImageIds.size > 0 && (
+          <div className="flex items-center gap-2 p-2 rounded-lg bg-amber-500/10 border border-amber-500/30">
+            <span className="text-xs text-amber-800 dark:text-amber-200 whitespace-nowrap flex-shrink-0">
+              {selectedImageIds.size} selected
+            </span>
+            <div className="flex-1" />
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 text-xs flex-shrink-0"
+              disabled={polishingIds.size > 0}
+              onClick={() => {
+                const targets = images.filter(img => selectedImageIds.has(img.id));
+                void handlePolish(targets);
+              }}
+            >
+              {polishingIds.size > 0 ? (
+                <Loader2 className="w-3 h-3 mr-1 animate-spin" />
+              ) : (
+                <Sun className="w-3 h-3 mr-1" />
+              )}
+              Polish {selectedImageIds.size} photo{selectedImageIds.size > 1 ? 's' : ''}
+            </Button>
+          </div>
+        )}
+
         {/* Bulk delete selected images UI */}
         {selectedImageIds.size > 0 && onDeleteImage && (
           <div className="flex items-center gap-2 p-2 rounded-lg bg-destructive/10 border border-destructive/30">
@@ -765,6 +834,24 @@ export function ImageGallery({
                         </Button>
                       </TooltipTrigger>
                       <TooltipContent>Crop</TooltipContent>
+                    </Tooltip>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7 text-amber-600 hover:text-amber-700 hover:bg-amber-50"
+                          onClick={() => handlePolish([image])}
+                          disabled={polishingIds.size > 0}
+                        >
+                          {polishingIds.has(image.id) ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Sun className="w-4 h-4" />
+                          )}
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>Polish (brighter, cleaner, more vibrant)</TooltipContent>
                     </Tooltip>
                     <Tooltip>
                       <TooltipTrigger asChild>
