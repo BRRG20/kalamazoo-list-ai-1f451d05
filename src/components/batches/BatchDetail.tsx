@@ -387,7 +387,13 @@ export function BatchDetail({
   const [shopifyFilter, setShopifyFilter] = useState<'all' | 'uploaded' | 'not_uploaded' | 'failed'>('all');
 
   // Fetch Shopify stats from database (single source of truth)
-  const { stats: shopifyStats } = useShopifyStats(batch.id);
+  const { stats: shopifyStats, refetch: refetchShopifyStats } = useShopifyStats(batch.id);
+  // The stats' realtime feed isn't reliable; also refresh when products change
+  const productIdsKey = products.map(p => `${p.id}:${p.status}:${p.shopify_product_id ?? ''}`).join(',');
+  useEffect(() => {
+    void refetchShopifyStats();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [productIdsKey]);
   
   // For filtering, we still need to use local product data
   // but counters come from the database
