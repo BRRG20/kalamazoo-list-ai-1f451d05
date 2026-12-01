@@ -54,6 +54,11 @@ export function selectShopifyImages(images: ImageLike[]): ShopifyImagePayload[] 
     .map(img => ({ url: img.url, position: img.position }));
 }
 
+/** On Shopify, but some photos didn't attach last time: Upload again adds them. */
+export function needsPhotoRepair(p: { upload_error?: string | null }): boolean {
+  return !!p.upload_error && /photo|image/i.test(p.upload_error);
+}
+
 /** A product counts as uploaded if it has a Shopify ID or the uploaded status. */
 export function isUploadedToShopify(p: { shopify_product_id?: string | null; status?: string | null }): boolean {
   return !!p.shopify_product_id || p.status === 'created_in_shopify';
@@ -149,7 +154,7 @@ export async function uploadProductsToShopify(opts: {
     createdCount: results.filter(r => r.status === 'created').length,
     alreadyCount: results.filter(r => r.status === 'already_on_shopify').length,
     errorCount: results.filter(r => !r.success).length,
-    partialCount: results.filter(r => r.status === 'created' && !!r.error).length,
+    partialCount: results.filter(r => r.success && !!r.error).length,
   };
 }
 

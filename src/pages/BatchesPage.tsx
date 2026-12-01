@@ -42,7 +42,7 @@ import {
   validateProductForExport,
   UPLOAD_LIMITS,
 } from '@/hooks/use-database';
-import { selectShopifyImages, uploadProductsToShopify, checkShopifyLinks, isUploadedToShopify, type ShopifyImagePayload } from '@/lib/shopify-upload';
+import { selectShopifyImages, uploadProductsToShopify, checkShopifyLinks, isUploadedToShopify, needsPhotoRepair, type ShopifyImagePayload } from '@/lib/shopify-upload';
 import { useDefaultTags } from '@/hooks/use-default-tags';
 import { measurementDescriptionUpdates } from '@/lib/measurements';
 import { useAIGeneration } from '@/hooks/use-ai-generation';
@@ -1147,8 +1147,11 @@ const handleSelectBatch = useCallback((id: string) => {
       console.log(`[SHOPIFY-DEBUG] Found ${allProducts.length} products in current list`);
       
       // IDEMPOTENCY CHECK: Filter out products that already have a Shopify ID
-      const alreadyUploaded = allProducts.filter(p => !!p.shopify_product_id || p.status === 'created_in_shopify');
-      const productsToCreate = allProducts.filter(p => !p.shopify_product_id && p.status !== 'created_in_shopify');
+      // Products whose photos didn't attach last time are sent again: the
+      // server adds the missing photos to the existing listing (no duplicate)
+      const isDone = (p: Product) => (!!p.shopify_product_id || p.status === 'created_in_shopify') && !needsPhotoRepair(p);
+      const alreadyUploaded = allProducts.filter(isDone);
+      const productsToCreate = allProducts.filter(p => !isDone(p));
       
       console.log(`[SHOPIFY-DEBUG] Already uploaded: ${alreadyUploaded.length}, To create: ${productsToCreate.length}`);
       if (alreadyUploaded.length > 0) {
@@ -1228,7 +1231,8 @@ const handleSelectBatch = useCallback((id: string) => {
             shopify_product_id: result.shopifyProductId,
             shopify_handle: result.shopifyHandle,
             uploaded_at: new Date().toISOString(),
-            upload_error: null,
+            // Keep a note if photos didn't attach, so Upload again can add them
+            upload_error: result.error ?? null,
           });
           for (const w of result.warnings || []) {
             console.warn(`Product ${result.productId}: ${w}`);
@@ -1251,7 +1255,7 @@ const handleSelectBatch = useCallback((id: string) => {
         toast.info(`${data.alreadyCount} product(s) were already on Shopify and have been linked, not duplicated`);
       }
       if (data.partialCount > 0) {
-        toast.warning(`${data.partialCount} products had some images fail to upload. Check Shopify to verify.`);
+        toast.warning(`${data.partialCount} product(s) are on Shopify but some photos didn't attach. Press Upload again on them to add the missing photos (no duplicates are created).`, { duration: 10000 });
       }
       const stockWarnings = data.results.filter(r => r.warnings?.some(w => w.startsWith('Stock not set')));
       if (stockWarnings.length > 0) {

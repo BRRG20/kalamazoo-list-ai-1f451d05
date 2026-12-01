@@ -1,4 +1,5 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { encode as encodeBase64 } from "https://deno.land/std@0.168.0/encoding/base64.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { signImageUrl } from "../_shared/storage-url.ts";
 import { verifyAuth, unauthorizedResponse, corsHeaders } from "../_shared/auth.ts";
@@ -322,6 +323,67 @@ serve(async (req) => {
       return { success: false, error: `Failed to upload image after ${IMAGE_UPLOAD_RETRIES} attempts` };
     }
 
+    // Send the photo file itself (when Shopify can't fetch it from the link)
+    async function uploadImageAsAttachment(
+      shopifyProductId: string,
+      imageUrl: string,
+      position: number,
+    ): Promise<{ success: boolean; error?: string }> {
+      try {
+        const fileRes = await fetch(imageUrl);
+        if (!fileRes.ok) return { success: false, error: `Could not read photo (${fileRes.status})` };
+        const bytes = new Uint8Array(await fileRes.arrayBuffer());
+        if (bytes.length > 19 * 1024 * 1024) return { success: false, error: 'Photo is larger than Shopify allows (20MB)' };
+        const type = fileRes.headers.get('content-type') || 'image/jpeg';
+        const ext = type.includes('png') ? 'png' : type.includes('webp') ? 'webp' : 'jpg';
+        const res = await shopifyFetch(`/products/${shopifyProductId}/images.json`, {
+          method: 'POST',
+          body: JSON.stringify({ image: { attachment: encodeBase64(bytes), filename: `photo-${position + 1}.${ext}`, position: position + 1 } }),
+        });
+        if (res.ok) {
+          await res.json();
+          return { success: true };
+        }
+        return { success: false, error: `Image upload failed: ${res.status} - ${(await res.text()).slice(0, 200)}` };
+      } catch (err) {
+        return { success: false, error: err instanceof Error ? err.message : 'Image upload failed' };
+      }
+    }
+
+    /** Link first, then the file itself if the link didn't work. */
+    async function uploadImage(shopifyProductId: string, storedUrl: string, position: number) {
+      const signed = await signImageUrl(storedUrl);
+      const viaLink = await uploadImageWithRetry(shopifyProductId, signed, position);
+      if (viaLink.success) return viaLink;
+      console.warn(`  - Link upload failed (${viaLink.error}); sending the file instead`);
+      const viaFile = await uploadImageAsAttachment(shopifyProductId, signed, position);
+      return viaFile.success ? viaFile : { success: false, error: viaFile.error || viaLink.error };
+    }
+
+    /**
+     * Product already on Shopify: add any photos that are missing (e.g. a
+     * previous upload created the product but its photos failed).
+     */
+    async function ensureImages(shopifyProductId: string, productImages: ImagePayload[]) {
+      if (productImages.length === 0) return { added: 0, missing: 0 };
+      const res = await shopifyFetch(`/products/${numericId(shopifyProductId)}/images/count.json`);
+      if (!res.ok) {
+        await res.text();
+        return { added: 0, missing: 0 };
+      }
+      const have = Number((await res.json()).count) || 0;
+      if (have >= productImages.length) return { added: 0, missing: 0 };
+      let added = 0, missing = 0;
+      for (let i = have; i < productImages.length; i++) {
+        const r = await uploadImage(numericId(shopifyProductId), productImages[i].url, i);
+        if (r.success) added++;
+        else missing++;
+        await sleep(200);
+      }
+      console.log(`  - Repaired photos: ${added} added, ${missing} still missing`);
+      return { added, missing };
+    }
+
     // Record the Shopify link in the database straight away, so a timeout or a
     // closed browser tab can never cause the same product to be created twice.
     async function recordUploaded(productId: string, shopifyId: string, handle: string) {
@@ -336,6 +398,15 @@ serve(async (req) => {
         })
         .eq('id', productId);
       if (error) console.error(`  - Failed to record upload for ${productId}:`, error.message);
+    }
+
+    // Remember that photos are missing, so the next Upload adds them
+    async function notePhotosMissing(productId: string, missing: number, total: number) {
+      const { error } = await db
+        .from('products')
+        .update({ upload_error: `On Shopify, but ${missing} of ${total} photos didn't attach. Press Upload again to add them.` })
+        .eq('id', productId);
+      if (error) console.error(`  - Could not note missing photos for ${productId}:`, error.message);
     }
 
     // ---------- Load current state from the database ----------
@@ -384,12 +455,18 @@ serve(async (req) => {
         if (row.shopify_product_id) {
           const existing = await getShopifyProduct(row.shopify_product_id);
           if (existing) {
-            console.log(`  - Already on Shopify (${existing.id}), skipping`);
+            console.log(`  - Already on Shopify (${existing.id}), not creating again`);
             await recordUploaded(product.id, existing.id, existing.handle);
+            const repair = checkOnly
+              ? { added: 0, missing: 0 }
+              : await ensureImages(existing.id, [...(images[product.id] || [])].sort((a, b) => a.position - b.position));
             results.push({
               productId: product.id, success: true, status: 'already_on_shopify',
               shopifyProductId: toGid(existing.id), shopifyHandle: existing.handle,
+              ...(repair.added ? { warnings: [`${repair.added} missing photo(s) added`] } : {}),
+              ...(repair.missing ? { error: `On Shopify, but ${repair.missing} photo(s) still could not be added` } : {}),
             });
+            if (repair.missing) await notePhotosMissing(product.id, repair.missing, (images[product.id] || []).length);
             if (skuKey) seenSkus.set(skuKey, existing.id);
             continue;
           }
@@ -412,10 +489,16 @@ serve(async (req) => {
             console.log(`  - SKU ${sanitizedSku} already on Shopify (${existing.id}), linking instead of creating`);
             await recordUploaded(product.id, existing.id, existing.handle);
             seenSkus.set(skuKey, existing.id);
+            const repair = checkOnly
+              ? { added: 0, missing: 0 }
+              : await ensureImages(existing.id, [...(images[product.id] || [])].sort((a, b) => a.position - b.position));
             results.push({
               productId: product.id, success: true, status: 'already_on_shopify',
               shopifyProductId: toGid(existing.id), shopifyHandle: existing.handle,
+              ...(repair.added ? { warnings: [`${repair.added} missing photo(s) added`] } : {}),
+              ...(repair.missing ? { error: `On Shopify, but ${repair.missing} photo(s) still could not be added` } : {}),
             });
+            if (repair.missing) await notePhotosMissing(product.id, repair.missing, (images[product.id] || []).length);
             continue;
           }
         }
@@ -500,7 +583,7 @@ serve(async (req) => {
         for (let i = 0; i < productImages.length; i++) {
           const img = productImages[i];
           // Private bucket: Shopify needs a signed link to download the photo
-          const result = await uploadImageWithRetry(shopifyProductId, await signImageUrl(img.url), i);
+          const result = await uploadImage(shopifyProductId, img.url, i);
           imageResults.push({ url: img.url, success: result.success, error: result.error });
           if (!result.success) console.error(`  - Failed to upload image ${i + 1}: ${result.error}`);
           if (i < productImages.length - 1) await sleep(200);
@@ -509,6 +592,7 @@ serve(async (req) => {
         const failedImages = imageResults.filter(r => !r.success).length;
         if (failedImages > 0) {
           warnings.push(`${failedImages}/${productImages.length} images failed`);
+          await notePhotosMissing(product.id, failedImages, productImages.length);
         }
 
         results.push({
@@ -520,7 +604,7 @@ serve(async (req) => {
           imageResults,
           warnings: warnings.length ? warnings : undefined,
           error: failedImages > 0
-            ? `Product created but ${failedImages}/${productImages.length} images failed`
+            ? `On Shopify, but ${failedImages} of ${productImages.length} photos didn't attach. Press Upload again to add them.`
             : undefined,
         });
       } catch (productError) {

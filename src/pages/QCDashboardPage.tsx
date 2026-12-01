@@ -11,7 +11,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
-import { selectShopifyImages, uploadProductsToShopify, isUploadedToShopify, type ShopifyImagePayload } from '@/lib/shopify-upload';
+import { selectShopifyImages, uploadProductsToShopify, isUploadedToShopify, needsPhotoRepair, type ShopifyImagePayload } from '@/lib/shopify-upload';
 import type { Product } from '@/types';
 import { 
   CheckCircle, 
@@ -206,14 +206,14 @@ export default function QCDashboardPage() {
       }
 
       // Skip anything already uploaded; the server double-checks Shopify too
-      const alreadyUploaded = approvedProducts.filter(isUploadedToShopify);
+      const alreadyUploaded = approvedProducts.filter(p => isUploadedToShopify(p) && !needsPhotoRepair(p));
       if (alreadyUploaded.length > 0) {
         await supabase
           .from('products')
           .update({ qc_status: 'published' })
           .in('id', alreadyUploaded.map(p => p.id));
       }
-      const toPublish = approvedProducts.filter(p => !isUploadedToShopify(p));
+      const toPublish = approvedProducts.filter(p => !isUploadedToShopify(p) || needsPhotoRepair(p));
       if (toPublish.length === 0) {
         toast.success('All approved products are already on Shopify');
         refetch();
