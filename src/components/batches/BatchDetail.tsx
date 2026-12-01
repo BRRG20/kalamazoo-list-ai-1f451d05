@@ -121,8 +121,6 @@ interface BatchDetailProps {
   onClearFailedStatus?: (productIds: string[]) => void;
   onEditProduct: (productId: string) => void;
   onDeleteProduct: (productId: string) => void;
-  /** Duplicate a whole product */
-  onDuplicateProduct?: (productId: string) => Promise<void>;
   onToggleProductSelection: (productId: string) => void;
   onBulkSelectProducts?: (productIds: string[]) => void;
   onSelectAllProducts: () => void;
@@ -245,7 +243,6 @@ export function BatchDetail({
   onClearFailedStatus,
   onEditProduct,
   onDeleteProduct,
-  onDuplicateProduct,
   onToggleProductSelection,
   onBulkSelectProducts,
   onSelectAllProducts,
@@ -2607,7 +2604,6 @@ export function BatchDetail({
                   onToggleSelect={() => onToggleProductSelection(product.id)}
                   onEdit={() => onEditProduct(product.id)}
                   onDelete={() => onDeleteProduct(product.id)}
-                  onDuplicate={onDuplicateProduct ? () => onDuplicateProduct(product.id) : undefined}
                   onDeleteImage={onDeleteImageById ? async (imageId) => {
                     await onDeleteImageById(imageId, product.id);
                     // Immediately update local state to remove the deleted image
