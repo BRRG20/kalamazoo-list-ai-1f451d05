@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { StorageImg } from '@/components/StorageImg';
-import { X, ChevronLeft, ChevronRight, ZoomIn, Pencil, Download, FolderDown, Loader2, Crop } from 'lucide-react';
+import { X, ChevronLeft, ChevronRight, ZoomIn, Pencil, Download, FolderDown, Loader2, Crop, Sun } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -13,6 +13,7 @@ import { downloadImage, downloadAllAsZip } from '@/lib/image-download';
 import { toast } from 'sonner';
 import { CropDialog, type CropTarget } from '@/components/image-edit/CropDialog';
 import { resolveImageUrl } from '@/lib/storage-url';
+import { polishImageRow, restoreImageRow } from '@/lib/polish-image';
 
 interface ImagePreviewModalProps {
   images: string[];
@@ -37,6 +38,36 @@ export function ImagePreviewModal({
   batchId,
 }: ImagePreviewModalProps) {
   const [cropTarget, setCropTarget] = useState<CropTarget[]>([]);
+  const [isPolishing, setIsPolishing] = useState(false);
+
+  const handlePolish = async () => {
+    const id = imageIds?.[currentIndex];
+    if (!id || !onImageUpdated) return;
+    const index = currentIndex;
+    const originalUrl = images[index];
+    setIsPolishing(true);
+    try {
+      const newUrl = await polishImageRow(id, originalUrl, batchId || '');
+      onImageUpdated(index, newUrl);
+      toast.success('Photo polished', {
+        action: {
+          label: 'Undo',
+          onClick: async () => {
+            if (await restoreImageRow(id, originalUrl)) {
+              onImageUpdated(index, originalUrl);
+              toast.success('Polish undone');
+            }
+          },
+        },
+        duration: 8000,
+      });
+    } catch (err) {
+      console.error('[polish]', err);
+      toast.error(err instanceof Error ? `Polish failed: ${err.message}` : 'Polish failed');
+    } finally {
+      setIsPolishing(false);
+    }
+  };
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
   const [isEditing, setIsEditing] = useState(false);
   const [isDownloadingAll, setIsDownloadingAll] = useState(false);
@@ -155,6 +186,19 @@ export function ImagePreviewModal({
                   >
                     <Crop className="h-4 w-4 mr-1" />
                     Crop
+                  </Button>
+                )}
+                {onImageUpdated && imageIds?.[currentIndex] && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={handlePolish}
+                    disabled={isPolishing}
+                    className="h-8 bg-background/60 hover:bg-background/80"
+                    title="Polish: brighter, cleaner background, more vibrant (no AI)"
+                  >
+                    {isPolishing ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Sun className="h-4 w-4 mr-1" />}
+                    Polish
                   </Button>
                 )}
                 {onImageUpdated && (
