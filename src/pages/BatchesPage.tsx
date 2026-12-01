@@ -2345,6 +2345,17 @@ const handleSelectBatch = useCallback((id: string) => {
                   setUnassignedImages(prev => prev.filter(u => u !== url));
                 }
               }}
+              onCancelGrouping={() => {
+                // Discard on-screen grouping changes; nothing is saved.
+                // Uploaded photos stay in the batch (unassigned ones show
+                // again under "View All Images").
+                setImageGroups([]);
+                setUnassignedImages([]);
+                setPendingImageUrls([]);
+                setInitialImageAssignments(new Map());
+                setShowGroupManager(false);
+                toast.info('Grouping closed - no changes saved');
+              }}
               onSaveGroups={async () => {
                 // Ref guard: state alone let a fast double-tap save twice
                 if (!selectedBatchId || isConfirmingGrouping || confirmingGroupingRef.current) return;

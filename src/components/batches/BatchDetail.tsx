@@ -138,6 +138,7 @@ interface BatchDetailProps {
   onDeleteGroup: (productId: string) => void;
   onDeleteImage: (url: string) => void;
   onSaveGroups: () => void;
+  onCancelGrouping?: () => void;
   showGroupManager: boolean;
   onToggleGroupManager: () => void;
   onAddToUnassigned: (urls: string[]) => void;
@@ -256,6 +257,7 @@ export function BatchDetail({
   onDeleteGroup,
   onDeleteImage,
   onSaveGroups,
+  onCancelGrouping,
   showGroupManager,
   onToggleGroupManager,
   onAddToUnassigned,
@@ -2245,6 +2247,7 @@ export function BatchDetail({
               onDeleteGroup={onDeleteGroup}
               onDeleteImage={onDeleteImage}
               onSaveGroups={onSaveGroups}
+              onCancel={onCancelGrouping}
               imagesPerProduct={imagesPerProduct}
               onRegroupUnassigned={onRegroupUnassigned}
               onSmartMatch={onSmartMatch}

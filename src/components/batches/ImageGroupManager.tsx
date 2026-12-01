@@ -18,7 +18,7 @@ import {
   sortableKeyboardCoordinates,
   rectSortingStrategy,
 } from '@dnd-kit/sortable';
-import { Plus, Images, Layers, Grid3X3, Sparkles, Undo2, Loader2 } from 'lucide-react';
+import { Plus, Images, Layers, Grid3X3, Sparkles, Undo2, Loader2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
 import {
@@ -96,6 +96,8 @@ interface ImageGroupManagerProps {
   onDeleteGroup: (productId: string) => void;
   onDeleteImage: (url: string) => void;
   onSaveGroups: () => void;
+  /** Close the grouping view without saving any grouping changes */
+  onCancel?: () => void;
   imagesPerProduct: number;
   onRegroupUnassigned?: (imagesPerProduct: number) => void;
   onSmartMatch?: () => Promise<void>;
@@ -116,6 +118,7 @@ export function ImageGroupManager({
   onDeleteGroup,
   onDeleteImage,
   onSaveGroups,
+  onCancel,
   imagesPerProduct,
   onRegroupUnassigned,
   onSmartMatch,
@@ -582,6 +585,18 @@ export function ImageGroupManager({
                   ))}
                 </DropdownMenuContent>
               </DropdownMenu>
+            )}
+            {onCancel && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={onCancel}
+                disabled={isConfirmingGrouping}
+                title="Close without saving grouping changes"
+              >
+                <X className="w-4 h-4 mr-1" />
+                Cancel
+              </Button>
             )}
             <Button size="sm" onClick={onSaveGroups} disabled={isConfirmingGrouping}>
               {isConfirmingGrouping ? (
