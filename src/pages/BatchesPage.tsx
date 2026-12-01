@@ -41,7 +41,7 @@ import {
   validateProductForExport,
   UPLOAD_LIMITS,
 } from '@/hooks/use-database';
-import { selectShopifyImages, uploadProductsToShopify, type ShopifyImagePayload } from '@/lib/shopify-upload';
+import { selectShopifyImages, uploadProductsToShopify, checkShopifyLinks, isUploadedToShopify, type ShopifyImagePayload } from '@/lib/shopify-upload';
 import { useDefaultTags } from '@/hooks/use-default-tags';
 import { useAIGeneration } from '@/hooks/use-ai-generation';
 import { useImageExpansion } from '@/hooks/use-image-expansion';
@@ -1072,6 +1072,37 @@ const handleSelectBatch = useCallback((id: string) => {
       handleCreateInShopify(uniqueProductIds);
     }
   }, [settings?.shopify_store_url, products, checkProductMissingFields]);
+
+  // Link products that are already on Shopify but show as Pending here
+  const handleCheckShopify = useCallback(async () => {
+    if (!settings?.shopify_store_url) {
+      toast.error('Shopify store URL is not configured. Go to Settings to add it.');
+      return;
+    }
+    const pending = products.filter(p => !isUploadedToShopify(p));
+    if (pending.length === 0) {
+      toast.success('Every product in this batch is already marked as uploaded');
+      return;
+    }
+    const toastId = toast.loading(`Checking ${pending.length} product(s) on Shopify…`);
+    const res = await checkShopifyLinks({
+      products: pending,
+      storeUrl: settings.shopify_store_url,
+      onProgress: (done, total) => toast.loading(`Checking Shopify: ${done}/${total}…`, { id: toastId }),
+    });
+    toast.dismiss(toastId);
+    // The server has saved the links; refresh so cards show Uploaded
+    await refetchProducts();
+    if (res.linked.length > 0) {
+      toast.success(`${res.linked.length} product(s) were already on Shopify and are now marked Uploaded`);
+    }
+    if (res.notFound > 0) {
+      toast.info(`${res.notFound} product(s) are not on Shopify yet`);
+    }
+    if (res.failed > 0) {
+      toast.error(`Could not check ${res.failed} product(s)${res.firstError ? `: ${res.firstError}` : ''}`);
+    }
+  }, [settings, products, refetchProducts]);
 
   const handleCreateInShopify = useCallback(async (productIds: string[]) => {
     if (!settings?.shopify_store_url) {
@@ -2380,6 +2411,7 @@ const handleSelectBatch = useCallback((id: string) => {
               isExpandingImages={isExpandingImages}
               onCancelExpand={cancelExpandBatch}
               imageRefreshKey={imageRefreshKey}
+              onCheckShopify={handleCheckShopify}
               onToggleGroupLock={async (productId: string) => {
                 const group = imageGroups.find(g => g.productId === productId);
                 if (!group) return;

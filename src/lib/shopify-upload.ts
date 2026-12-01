@@ -23,7 +23,7 @@ export interface ShopifyImagePayload {
 export interface ShopifyUploadResult {
   productId: string;
   success: boolean;
-  status?: 'created' | 'already_on_shopify' | 'failed';
+  status?: 'created' | 'already_on_shopify' | 'not_on_shopify' | 'failed';
   shopifyProductId?: string;
   shopifyHandle?: string;
   error?: string;
@@ -146,4 +146,57 @@ export async function uploadProductsToShopify(opts: {
     errorCount: results.filter(r => !r.success).length,
     partialCount: results.filter(r => r.status === 'created' && !!r.error).length,
   };
+}
+
+/**
+ * Find products that are already on Shopify (by stored link, exact SKU, or a
+ * unique exact title when there's no SKU) and link them, so they show as
+ * Uploaded. Never creates anything on Shopify.
+ */
+export async function checkShopifyLinks(opts: {
+  products: Product[];
+  storeUrl: string;
+  onProgress?: (done: number, total: number) => void;
+}): Promise<{ linked: ShopifyUploadResult[]; notFound: number; failed: number; firstError?: string }> {
+  const { products, storeUrl, onProgress } = opts;
+  const linked: ShopifyUploadResult[] = [];
+  let notFound = 0;
+  let failed = 0;
+  let firstError: string | undefined;
+  const GROUP = 10;
+  for (let i = 0; i < products.length; i += GROUP) {
+    const group = products.slice(i, i + GROUP);
+    try {
+      const { data, error } = await supabase.functions.invoke('create-shopify-product', {
+        body: {
+          products: group.map(buildShopifyProductPayload),
+          images: {},
+          shopifyStoreUrl: storeUrl,
+          checkOnly: true,
+        },
+      });
+      if (error) {
+        let message = error.message;
+        try {
+          const ctx = (error as { context?: Response }).context;
+          const body = ctx ? await ctx.json() : null;
+          if (body?.error) message = body.error;
+        } catch { /* keep original message */ }
+        throw new Error(message);
+      }
+      for (const r of (data?.results || []) as ShopifyUploadResult[]) {
+        if (r.status === 'already_on_shopify' && r.success) linked.push(r);
+        else if (r.status === 'not_on_shopify') notFound++;
+        else {
+          failed++;
+          firstError = firstError || r.error;
+        }
+      }
+    } catch (err) {
+      failed += group.length;
+      firstError = firstError || (err instanceof Error ? err.message : 'Check failed');
+    }
+    onProgress?.(Math.min(i + group.length, products.length), products.length);
+  }
+  return { linked, notFound, failed, firstError };
 }
