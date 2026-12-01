@@ -13,7 +13,8 @@ import { downloadImage, downloadAllAsZip } from '@/lib/image-download';
 import { toast } from 'sonner';
 import { CropDialog, type CropTarget } from '@/components/image-edit/CropDialog';
 import { resolveImageUrl } from '@/lib/storage-url';
-import { polishImageRow, restoreImageRow } from '@/lib/polish-image';
+import { polishImageRow, restoreImageRow, polishPreview, getSavedPolishLevel, savePolishLevel } from '@/lib/polish-image';
+import { Slider } from '@/components/ui/slider';
 
 interface ImagePreviewModalProps {
   images: string[];
@@ -37,8 +38,47 @@ export function ImagePreviewModal({
   imageIds,
   batchId,
 }: ImagePreviewModalProps) {
+  const [currentIndex, setCurrentIndex] = useState(initialIndex);
   const [cropTarget, setCropTarget] = useState<CropTarget[]>([]);
   const [isPolishing, setIsPolishing] = useState(false);
+  // Live polish preview
+  const [polishMode, setPolishMode] = useState(false);
+  const [polishLevel, setPolishLevel] = useState(getSavedPolishLevel);
+  const [polishPreviewUrl, setPolishPreviewUrl] = useState<string | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [showOriginal, setShowOriginal] = useState(false);
+
+  // Leave polish mode when the photo or the modal changes
+  useEffect(() => {
+    setPolishMode(false);
+    setPolishPreviewUrl(null);
+    setShowOriginal(false);
+  }, [currentIndex, open]);
+
+  // Re-render the preview as the slider moves (debounced)
+  const polishSourceUrl = images[currentIndex];
+  useEffect(() => {
+    if (!polishMode) return;
+    const url = polishSourceUrl;
+    if (!url) return;
+    let cancelled = false;
+    setPreviewBusy(true);
+    const t = setTimeout(async () => {
+      try {
+        const dataUrl = await polishPreview(url, polishLevel);
+        if (!cancelled) setPolishPreviewUrl(dataUrl);
+      } catch (err) {
+        console.error('[polish preview]', err);
+        if (!cancelled) toast.error('Could not preview this photo');
+      } finally {
+        if (!cancelled) setPreviewBusy(false);
+      }
+    }, 120);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [polishMode, polishLevel, polishSourceUrl]);
 
   const handlePolish = async () => {
     const id = imageIds?.[currentIndex];
@@ -46,8 +86,11 @@ export function ImagePreviewModal({
     const index = currentIndex;
     const originalUrl = images[index];
     setIsPolishing(true);
+    savePolishLevel(polishLevel);
     try {
-      const newUrl = await polishImageRow(id, originalUrl, batchId || '');
+      const newUrl = await polishImageRow(id, originalUrl, batchId || '', polishLevel);
+      setPolishMode(false);
+      setPolishPreviewUrl(null);
       onImageUpdated(index, newUrl);
       toast.success('Photo polished', {
         action: {
@@ -68,7 +111,6 @@ export function ImagePreviewModal({
       setIsPolishing(false);
     }
   };
-  const [currentIndex, setCurrentIndex] = useState(initialIndex);
   const [isEditing, setIsEditing] = useState(false);
   const [isDownloadingAll, setIsDownloadingAll] = useState(false);
 
@@ -192,10 +234,10 @@ export function ImagePreviewModal({
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={handlePolish}
+                    onClick={() => { setPolishLevel(getSavedPolishLevel()); setPolishMode(m => !m); }}
                     disabled={isPolishing}
-                    className="h-8 bg-background/60 hover:bg-background/80"
-                    title="Polish: brighter, cleaner background, more vibrant (no AI)"
+                    className={`h-8 hover:bg-background/80 ${polishMode ? 'bg-amber-100 text-amber-800' : 'bg-background/60'}`}
+                    title="Polish: brighten the photo and background (no AI)"
                   >
                     {isPolishing ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Sun className="h-4 w-4 mr-1" />}
                     Polish
@@ -265,12 +307,61 @@ export function ImagePreviewModal({
 
             {/* Main image */}
             <div className="flex items-center justify-center min-h-[50vh] max-h-[80vh] p-12">
-              <StorageImg
-                src={currentImage}
-                alt={`Image ${currentIndex + 1}`}
-                className="max-w-full max-h-[75vh] object-contain rounded-lg shadow-lg"
-              />
+              {polishMode && polishPreviewUrl && !showOriginal ? (
+                <img
+                  src={polishPreviewUrl}
+                  alt={`Image ${currentIndex + 1} polished preview`}
+                  className="max-w-full max-h-[75vh] object-contain rounded-lg shadow-lg"
+                />
+              ) : (
+                <StorageImg
+                  src={currentImage}
+                  alt={`Image ${currentIndex + 1}`}
+                  className="max-w-full max-h-[75vh] object-contain rounded-lg shadow-lg"
+                />
+              )}
             </div>
+
+            {/* Polish controls: live preview */}
+            {polishMode && (
+              <div className="absolute left-1/2 -translate-x-1/2 bottom-20 z-20 w-[min(92vw,520px)] rounded-lg border bg-background/95 p-3 shadow-lg space-y-2">
+                <div className="flex items-center gap-3">
+                  <Sun className="h-4 w-4 text-amber-600 shrink-0" />
+                  <span className="text-sm font-medium shrink-0">Brightness</span>
+                  <Slider
+                    value={[polishLevel]}
+                    onValueChange={([v]) => setPolishLevel(v)}
+                    min={0}
+                    max={100}
+                    step={5}
+                    className="flex-1"
+                  />
+                  <span className="w-8 text-right text-sm tabular-nums">{polishLevel}</span>
+                  {previewBusy && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onPointerDown={() => setShowOriginal(true)}
+                    onPointerUp={() => setShowOriginal(false)}
+                    onPointerLeave={() => setShowOriginal(false)}
+                    title="Hold to see the original"
+                  >
+                    Hold for original
+                  </Button>
+                  <div className="flex gap-2">
+                    <Button variant="ghost" size="sm" onClick={() => setPolishMode(false)} disabled={isPolishing}>
+                      Cancel
+                    </Button>
+                    <Button size="sm" onClick={handlePolish} disabled={isPolishing || !polishPreviewUrl}>
+                      {isPolishing ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Sun className="h-4 w-4 mr-1" />}
+                      Apply
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Navigation buttons */}
             {images.length > 1 && (

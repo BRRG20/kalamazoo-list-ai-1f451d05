@@ -17,7 +17,8 @@ import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { downloadImage, downloadAllAsZip } from '@/lib/image-download';
 import { CropDialog, type CropTarget } from '@/components/image-edit/CropDialog';
-import { polishMany, restoreImageRow } from '@/lib/polish-image';
+import { polishMany, restoreImageRow, getSavedPolishLevel } from '@/lib/polish-image';
+import { PolishLevelPopover } from '@/components/image-edit/PolishLevelPopover';
 
 interface ImageGalleryProps {
   images: ProductImage[];
@@ -282,7 +283,7 @@ export function ImageGallery({
   };
 
   // Polish: brighten / clean background / vibrance, no AI (texture kept)
-  const handlePolish = async (targets: ProductImage[]) => {
+  const handlePolish = async (targets: ProductImage[], level = getSavedPolishLevel()) => {
     if (targets.length === 0) return;
     setPolishingIds(new Set(targets.map(t => t.id)));
     const toastId = toast.loading(`Polishing ${targets.length} photo${targets.length > 1 ? 's' : ''}…`);
@@ -296,7 +297,8 @@ export function ImageGallery({
           setPolishingIds(prev => { const n = new Set(prev); n.delete(item.id); return n; });
         }
         if (total > 1) toast.loading(`Polishing ${done}/${total}…`, { id: toastId });
-      }
+      },
+      level
     );
     setPolishingIds(new Set());
     toast.dismiss(toastId);
@@ -633,15 +635,19 @@ export function ImageGallery({
               {selectedImageIds.size} selected
             </span>
             <div className="flex-1" />
+            <PolishLevelPopover
+              applyLabel={`Polish ${selectedImageIds.size} photo${selectedImageIds.size > 1 ? 's' : ''}`}
+              disabled={polishingIds.size > 0}
+              onApply={level => {
+                const targets = images.filter(img => selectedImageIds.has(img.id));
+                void handlePolish(targets, level);
+              }}
+            >
             <Button
               size="sm"
               variant="outline"
               className="h-8 text-xs flex-shrink-0"
               disabled={polishingIds.size > 0}
-              onClick={() => {
-                const targets = images.filter(img => selectedImageIds.has(img.id));
-                void handlePolish(targets);
-              }}
             >
               {polishingIds.size > 0 ? (
                 <Loader2 className="w-3 h-3 mr-1 animate-spin" />
@@ -650,6 +656,7 @@ export function ImageGallery({
               )}
               Polish {selectedImageIds.size} photo{selectedImageIds.size > 1 ? 's' : ''}
             </Button>
+            </PolishLevelPopover>
           </div>
         )}
 
@@ -851,7 +858,7 @@ export function ImageGallery({
                           )}
                         </Button>
                       </TooltipTrigger>
-                      <TooltipContent>Polish (brighter, cleaner, more vibrant)</TooltipContent>
+                      <TooltipContent>Polish at your last brightness level (open the photo to adjust it live)</TooltipContent>
                     </Tooltip>
                     <Tooltip>
                       <TooltipTrigger asChild>
