@@ -168,6 +168,7 @@ export function ProductDetailPanel({
   // Track unsaved changes
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const initialFormDataRef = useRef<Partial<Product>>({});
+  const lastProductIdRef = useRef<string | null>(null);
   const autoSaveTimerRef = useRef<NodeJS.Timeout | null>(null);
   const lastSaveTimeRef = useRef<number>(0);
 
@@ -201,9 +202,30 @@ export function ProductDetailPanel({
       raw_input_text: product.raw_input_text,
       notes: product.notes,
     };
-    setFormData(initialData);
+    const sameProduct = lastProductIdRef.current === product.id;
+    lastProductIdRef.current = product.id;
+    if (!sameProduct) {
+      setFormData(initialData);
+      initialFormDataRef.current = initialData;
+      setHasUnsavedChanges(false);
+      return;
+    }
+    // Same product reloaded (background refresh, other edits): keep anything
+    // typed or generated here that hasn't been saved yet, take the rest fresh.
+    const previousSaved = initialFormDataRef.current;
+    setFormData(prev => {
+      const merged: Partial<Product> = { ...initialData };
+      for (const key of Object.keys(prev) as (keyof Product)[]) {
+        const changedHere = prev[key] !== previousSaved[key];
+        const changedInDatabase = (initialData as Partial<Product>)[key] !== previousSaved[key];
+        // A field just generated/saved elsewhere wins; otherwise keep local edits
+        if (changedHere && !changedInDatabase) {
+          (merged as Record<string, unknown>)[key] = prev[key];
+        }
+      }
+      return merged;
+    });
     initialFormDataRef.current = initialData;
-    setHasUnsavedChanges(false);
   }, [product]);
   
   // Track changes to formData
@@ -218,19 +240,17 @@ export function ProductDetailPanel({
     if (hasChanges && autoSaveTimerRef.current === null) {
       autoSaveTimerRef.current = setTimeout(async () => {
         const now = Date.now();
-        // Only auto-save if at least 3 seconds since last save
-        if (now - lastSaveTimeRef.current >= 3000) {
-          console.log('[AutoSave] Saving draft...');
-          try {
-            const updatedProduct = { ...product, ...formData };
-            const listingBlock = generateListingBlock(updatedProduct as Product);
-            await onSave({ ...formData, listing_block: listingBlock });
-            lastSaveTimeRef.current = now;
-            initialFormDataRef.current = formData;
-            setHasUnsavedChanges(false);
-          } catch (e) {
-            console.error('[AutoSave] Failed:', e);
-          }
+        // Debounced: runs 3s after the last change (never skipped)
+        console.log('[AutoSave] Saving draft...');
+        try {
+          const updatedProduct = { ...product, ...formData };
+          const listingBlock = generateListingBlock(updatedProduct as Product);
+          await onSave({ ...formData, listing_block: listingBlock });
+          lastSaveTimeRef.current = now;
+          initialFormDataRef.current = formData;
+          setHasUnsavedChanges(false);
+        } catch (e) {
+          console.error('[AutoSave] Failed:', e);
         }
         autoSaveTimerRef.current = null;
       }, 3000);
@@ -447,6 +467,26 @@ export function ProductDetailPanel({
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
 
+  // Put values in the form and save them now
+  const saveFormNow = (next: Partial<Product>) => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    setFormData(next);
+    try {
+      const updatedProduct = { ...productRef.current, ...next };
+      const listingBlock = generateListingBlock(updatedProduct as Product);
+      onSaveRef.current({ ...next, listing_block: listingBlock });
+      initialFormDataRef.current = next;
+      lastSaveTimeRef.current = Date.now();
+      hasUnsavedRef.current = false;
+      setHasUnsavedChanges(false);
+    } catch (e) {
+      console.error('[SaveNow] Failed:', e);
+    }
+  };
+
   // Flush unsaved changes immediately (used on close & unmount)
   const flushSave = useRef(() => {
     if (autoSaveTimerRef.current) {
@@ -639,6 +679,7 @@ export function ProductDetailPanel({
       updatedFormData.raw_input_text = (formData.raw_input_text || '') + '\n' + transcriptToUse;
 
       // Auto-regenerate descriptions with the updated product data
+      let regeneratedDescriptions: Partial<Product> = {};
       if (updatedFields.length > 0) {
         try {
           toast.info('Regenerating descriptions...');
@@ -669,6 +710,10 @@ export function ProductDetailPanel({
           if (listingResponse.ok) {
             const { generated } = await listingResponse.json();
             if (generated) {
+              regeneratedDescriptions = {
+                ...(generated.description_style_a ? { description_style_a: generated.description_style_a, description: generated.description_style_a } : {}),
+                ...(generated.description_style_b ? { description_style_b: generated.description_style_b } : {}),
+              };
               setFormData(prev => ({
                 ...prev,
                 ...fieldUpdates,
@@ -686,6 +731,14 @@ export function ProductDetailPanel({
         }
       }
       
+      // Save straight away (don't rely on autosave)
+      saveFormNow({
+        ...formDataRef.current,
+        ...fieldUpdates,
+        raw_input_text: updatedFormData.raw_input_text,
+        ...regeneratedDescriptions,
+      });
+
       toast.success(`Updated: ${updatedFields.join(', ')}`);
       setVoiceTranscript('');
       
@@ -789,9 +842,9 @@ export function ProductDetailPanel({
         updatedFields.push('fit');
       }
       
-      setFormData(prev => ({ ...prev, ...fieldUpdates }));
-      
       if (updatedFields.length > 0) {
+        // Save straight away (don't rely on autosave)
+        saveFormNow({ ...formDataRef.current, ...fieldUpdates });
         toast.success(`Extracted: ${updatedFields.join(', ')}`);
       } else {
         toast.info('No new details extracted from images');
