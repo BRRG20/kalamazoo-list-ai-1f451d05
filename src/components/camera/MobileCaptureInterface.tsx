@@ -72,9 +72,13 @@ export function MobileCaptureInterface({
     const newImages: CapturedImage[] = [];
     
     for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      const previewUrl = URL.createObjectURL(file);
       const id = `capture-${Date.now()}-${i}`;
+      // Phones often name every shot "image.jpg". Give each capture a unique
+      // name so notes, group numbers and retry-dedup (all keyed by name) work.
+      const original = files[i];
+      const ext = (original.name.split('.').pop() || 'jpg').toLowerCase();
+      const file = new File([original], `${id}.${ext}`, { type: original.type || 'image/jpeg' });
+      const previewUrl = URL.createObjectURL(file);
       
       // Assign type based on current shot index for quick modes
       let type: 'front' | 'back' | 'side' | 'detail' | 'label' | undefined;

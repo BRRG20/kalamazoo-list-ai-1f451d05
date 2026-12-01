@@ -391,6 +391,36 @@ const handleSelectBatch = useCallback((id: string) => {
     }
   }, [selectedBatchId, uploadImagesAligned, addImagesToBatch]);
 
+  // Turn captured photos into products using the group number chosen while
+  // shooting. Returns how many products were created. If everything was shot
+  // as one group, returns 0 so the caller can fall back to the grouping view.
+  const createProductsFromCaptureGroups = useCallback(async (
+    pairs: { file: File; url: string }[],
+    notes: Map<string, { productIndex?: number }>
+  ): Promise<number> => {
+    const groups = new Map<number, string[]>();
+    for (const { file, url } of pairs) {
+      const idx = notes.get(file.name)?.productIndex ?? 0;
+      if (!groups.has(idx)) groups.set(idx, []);
+      groups.get(idx)!.push(url);
+    }
+    if (groups.size <= 1) return 0;
+
+    let created = 0;
+    // Create in shooting order so product 1 is the first group shot
+    for (const idx of [...groups.keys()].sort((a, b) => a - b)) {
+      try {
+        const product = await createProductWithImages(groups.get(idx)!);
+        if (product) created++;
+      } catch (e) {
+        console.error('[CAMERA] Failed to create product for group', idx, e);
+      }
+    }
+    await refetchProducts();
+    forceRefreshImages();
+    return created;
+  }, [createProductWithImages, refetchProducts, forceRefreshImages]);
+
   // Camera capture handler - routes camera images through the same upload
   // pipeline. On partial failure we throw a structured error carrying the list
   // of file names that *did* succeed, so MobileCaptureInterface can drop them
@@ -435,8 +465,15 @@ const handleSelectBatch = useCallback((id: string) => {
       }
     }
 
+    let createdProducts = 0;
     if (persistedUrls.length > 0) {
-      setPendingImageUrls(prev => [...prev, ...persistedUrls]);
+      const persistedPairs = uploadedPairs.filter((_, i) => inserted[i]);
+      createdProducts = await createProductsFromCaptureGroups(persistedPairs, notes as any);
+      if (createdProducts === 0) {
+        // One group only: show the photos in the grouping view so they don't vanish
+        setPendingImageUrls(prev => [...prev, ...persistedUrls]);
+        setShowGroupManager(true);
+      }
     }
 
     const lost = uploadFailed + dbFailed;
@@ -448,10 +485,12 @@ const handleSelectBatch = useCallback((id: string) => {
     } else if (lost > 0) {
       toast.error(`All ${files.length} camera image(s) failed to save. Please retry.`);
       throw new Error('All camera uploads failed');
+    } else if (createdProducts > 0) {
+      toast.success(`${persistedUrls.length} photo(s) saved as ${createdProducts} product(s).`);
     } else {
-      toast.success(`${persistedUrls.length} camera image(s) uploaded. Click "Auto-group" to create products.`);
+      toast.success(`${persistedUrls.length} camera image(s) uploaded. Group them, or click "Auto-group".`);
     }
-  }, [selectedBatchId, uploadImagesAligned, addImagesToBatch]);
+  }, [selectedBatchId, uploadImagesAligned, addImagesToBatch, createProductsFromCaptureGroups]);
 
   // Quick Product Shots handler - same pattern as camera capture, including
   // per-file retry-dedup via structured error on partial failure.
@@ -489,9 +528,14 @@ const handleSelectBatch = useCallback((id: string) => {
       }
     }
 
+    let createdProducts = 0;
     if (persistedUrls.length > 0) {
-      setPendingImageUrls(prev => [...prev, ...persistedUrls]);
-      setShowGroupManager(true);
+      const persistedPairs = uploadedPairs.filter((_, i) => inserted[i]);
+      createdProducts = await createProductsFromCaptureGroups(persistedPairs, notes as any);
+      if (createdProducts === 0) {
+        setPendingImageUrls(prev => [...prev, ...persistedUrls]);
+        setShowGroupManager(true);
+      }
     }
 
     const lost = uploadFailed + dbFailed;
@@ -504,11 +548,11 @@ const handleSelectBatch = useCallback((id: string) => {
       toast.error(`All ${files.length} quick shot(s) failed to save. Please retry.`);
       throw new Error('All quick shots failed');
     } else {
-      toast.success(`${persistedUrls.length} quick shot(s) uploaded. Group them and use "Expand Images" to generate additional listing photos.`);
+      toast.success(createdProducts > 0
+        ? `${persistedUrls.length} shot(s) saved as ${createdProducts} product(s).`
+        : `${persistedUrls.length} quick shot(s) uploaded. Group them and use "Expand Images" to generate additional listing photos.`);
     }
-    // Suppress unused-var lint on `notes` in this path (reserved for per-shot metadata handling).
-    void notes;
-  }, [selectedBatchId, uploadImagesAligned, addImagesToBatch]);
+  }, [selectedBatchId, uploadImagesAligned, addImagesToBatch, createProductsFromCaptureGroups]);
 
   // AI Image Expansion handler - queue-based batch expand up to 50 items
   const handleExpandProductImages = useCallback(async (productIds: string | string[], mode: 'product_photos' | 'ai_model', shotCount?: number) => {
