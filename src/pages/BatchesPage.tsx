@@ -170,6 +170,7 @@ export default function BatchesPage() {
   const [imageGroups, setImageGroups] = useState<ImageGroup[]>([]);
   const [unassignedImages, setUnassignedImages] = useState<string[]>([]);
   const [showGroupManager, setShowGroupManager] = useState(false);
+  const confirmingGroupingRef = useRef(false);
   const [isMatching, setIsMatching] = useState(false);
   const [matchingProgress, setMatchingProgress] = useState<MatchingProgress>({ current: 0, total: 0, currentBatch: 0, totalBatches: 0 });
   const [isConfirmingGrouping, setIsConfirmingGrouping] = useState(false);
@@ -986,9 +987,13 @@ const handleSelectBatch = useCallback((id: string) => {
         });
         
         try {
+          // Photos are in a private bucket: send signed links the AI can open,
+          // then map results back to the original URLs the app uses as IDs.
+          const signedBatch = await prefetchImageUrls(batchImages);
+          const signedToOriginal = new Map(signedBatch.map((u, i) => [u, batchImages[i]]));
           const { data, error } = await supabase.functions.invoke('match-images', {
             body: { 
-              imageUrls: batchImages,
+              imageUrls: signedBatch,
               imagesPerGroup: settings?.default_images_per_product || 9,
               groupOffset: globalGroupOffset
             }
@@ -999,7 +1004,7 @@ const handleSelectBatch = useCallback((id: string) => {
           if (data?.groups) {
             // Adjust group numbers with global offset
             const adjustedGroups = data.groups.map((g: { imageUrl: string; groupNumber: number }) => ({
-              imageUrl: g.imageUrl,
+              imageUrl: signedToOriginal.get(g.imageUrl) ?? g.imageUrl,
               groupNumber: g.groupNumber + globalGroupOffset
             }));
             allGroupResults.push(...adjustedGroups);
@@ -2306,30 +2311,31 @@ const handleSelectBatch = useCallback((id: string) => {
                 }
               }}
               onSaveGroups={async () => {
-                if (!selectedBatchId || isConfirmingGrouping) return;
+                // Ref guard: state alone let a fast double-tap save twice
+                if (!selectedBatchId || isConfirmingGrouping || confirmingGroupingRef.current) return;
+                confirmingGroupingRef.current = true;
                 
                 setIsConfirmingGrouping(true);
                 
                 // Capture undo snapshot BEFORE making changes
-                await majorActionUndo.captureAllBatchImages('confirm_grouping', 'Confirm Grouping');
-                
-                
                 try {
+                  // Inside try so a failure here can't leave Confirm locked
+                  await majorActionUndo.captureAllBatchImages('confirm_grouping', 'Confirm Grouping');
                   // Build current state: image URL -> product ID (or null for unassigned)
                   const currentAssignments = new Map<string, string | null>();
                   
-                  // Track images currently in groups
+                  // Unassigned first, then groups: if a photo shows up in both
+                  // (an on-screen duplicate), the group wins instead of the
+                  // photo being pulled out of its product.
+                  for (const url of unassignedImages) {
+                    if (!url || url.trim() === '') continue;
+                    currentAssignments.set(url, null);
+                  }
                   for (const group of imageGroups) {
                     for (const url of group.images) {
                       if (!url || url.trim() === '') continue;
                       currentAssignments.set(url, group.productId);
                     }
-                  }
-                  
-                  // Track unassigned images
-                  for (const url of unassignedImages) {
-                    if (!url || url.trim() === '') continue;
-                    currentAssignments.set(url, null);
                   }
                   
                   // Detect changes: compare current vs initial
@@ -2433,6 +2439,7 @@ const handleSelectBatch = useCallback((id: string) => {
                   console.error('Error in Confirm Grouping:', error);
                   toast.error('Failed to save grouping. Please try again.');
                 } finally {
+                  confirmingGroupingRef.current = false;
                   setIsConfirmingGrouping(false);
                 }
               }}

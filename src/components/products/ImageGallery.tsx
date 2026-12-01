@@ -21,6 +21,7 @@ interface ImageGalleryProps {
   images: ProductImage[];
   batchId: string;
   productId?: string;
+  department?: string | null; // Picks men's/women's characters for regenerate
   onUpdateImage: (imageId: string, updates: Partial<ProductImage>) => void;
   onReorderImages: (imageId: string, newPosition: number) => void;
   onDeleteImage?: (imageId: string) => void;
@@ -35,6 +36,7 @@ export function ImageGallery({
   images,
   batchId,
   productId,
+  department,
   onUpdateImage,
   onReorderImages,
   onDeleteImage,
@@ -359,13 +361,17 @@ export function ImageGallery({
     setRegeneratingImageId(image.id);
     
     // Use default settings for regeneration (new style variation)
-    const modelIds = ['11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222222', '33333333-3333-3333-3333-333333333333', '44444444-4444-4444-4444-444444444444'];
+    const maleIds = ['11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222222', '33333333-3333-3333-3333-333333333333', '44444444-4444-4444-4444-444444444444', '88888888-8888-8888-8888-888888888888', '99999999-9999-9999-9999-999999999999'];
+    const femaleIds = ['55555555-5555-5555-5555-555555555555', '66666666-6666-6666-6666-666666666666', '77777777-7777-7777-7777-777777777777', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'cccccccc-cccc-cccc-cccc-cccccccccccc'];
+    const modelIds = department === 'Women' ? femaleIds
+      : department === 'Men' ? maleIds
+      : [...maleIds, ...femaleIds];
     const poses = ['front_neutral', 'three_quarter', 'relaxed', 'arms_bent', 'movement'];
     
     // Randomly pick pose for variety, keep same model category (male/female based on current)
     const randomPose = poses[Math.floor(Math.random() * poses.length)] as PoseType;
-    // Keep model consistent - pick first male or female model
-    const defaultModelId = modelIds[0]; // Alex - default
+    // Pick a different character each time instead of always Alex
+    const defaultModelId = modelIds[Math.floor(Math.random() * modelIds.length)];
     
     const newUrl = await processModelSingle(
       originalImages[0].url, 

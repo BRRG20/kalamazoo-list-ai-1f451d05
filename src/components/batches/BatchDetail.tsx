@@ -334,6 +334,8 @@ export function BatchDetail({
   const [isSyncing, setIsSyncing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [showBirdsEyeView, setShowBirdsEyeView] = useState(false);
+  // Last character used per product, so regenerate doesn't repeat it
+  const lastRegenModelRef = useRef<Record<string, string>>({});
   const [bulkSelectKey, setBulkSelectKey] = useState(0);
   
   // Pagination: Load more - show 20 products initially for performance
@@ -1064,11 +1066,19 @@ export function BatchDetail({
     const product = products.find(p => p.id === productId);
     const department = product?.department || 'Men';
     
-    // Auto-select model based on department
-    const defaultModel = department === 'Women' 
-      ? availableModels.find(m => m.gender === 'female') 
-      : availableModels.find(m => m.gender === 'male');
-    const modelId = defaultModel?.id || availableModels[0]?.id;
+    // Pick a DIFFERENT character each regenerate (matching the department),
+    // instead of always the first one on the list.
+    const genderPool = availableModels.filter(m =>
+      department === 'Women' ? m.gender === 'female'
+      : department === 'Unisex' ? true
+      : m.gender === 'male'
+    );
+    const pool = genderPool.length > 0 ? genderPool : availableModels;
+    const lastId = lastRegenModelRef.current[productId];
+    const choices = pool.length > 1 ? pool.filter(m => m.id !== lastId) : pool;
+    const picked = choices[Math.floor(Math.random() * choices.length)];
+    const modelId = picked?.id || availableModels[0]?.id;
+    if (modelId) lastRegenModelRef.current[productId] = modelId;
     
     if (!modelId) {
       toast.error('No AI model available for regeneration');
@@ -1089,7 +1099,7 @@ export function BatchDetail({
           body: JSON.stringify({
             garmentImageUrl: sourceImage.url,
             modelId,
-            poseId: 'front_neutral',
+            poseId: (['front_neutral', 'three_quarter', 'relaxed', 'arms_bent', 'movement'] as const)[Math.floor(Math.random() * 5)],
             fitStyle: 'regular',
             styleOutfit: true,
             outfitStyle: 'stylish_casual',

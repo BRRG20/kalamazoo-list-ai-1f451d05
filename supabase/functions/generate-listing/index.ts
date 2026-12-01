@@ -198,6 +198,8 @@ Label Size: [EXACT size from labels - OMIT LINE if not visible/available]
 Pit to Pit: [measurement from sign/note - OMIT LINE if not visible]
 Material: [fabric from label - OMIT LINE if not visible]
 Era: [ONLY if 80s/90s/Y2K - OMIT LINE otherwise]
+Graphic: [named band/artist/film/TV show/team on the print - OMIT LINE if none]
+Made In: [country from label - OMIT LINE if not visible]
 Condition: [condition, with flaws in parentheses if any]
 Colour: [main colour, and secondary if applicable]
 
@@ -233,6 +235,20 @@ FROM VISUAL ANALYSIS:
 - pattern: Pattern type (Solid, Striped, Graphic, Checked, etc.)
 - style: Style description (Casual, Streetwear, Preppy, etc.)
 - size_recommended: Your size recommendation based on fit/measurements
+
+FROM GRAPHICS & PRINTS (pop culture / entertainment):
+- Look closely at any print, logo, slogan or graphic. If it references a band,
+  musician, artist, film, TV show, cartoon, video game, sports team, tour,
+  event or brand collaboration, identify it by name.
+- Only name it when you can read the name in the image OR the artwork is
+  unmistakable. If unsure, describe the graphic instead - NEVER guess a name.
+- When identified: put the name near the start of the title (after the brand,
+  e.g. "Vintage Nirvana Band Tee ..."), mention it naturally in the description
+  (e.g. "featuring a Friends TV show graphic"), add a "Graphic:" line to the
+  attribute block, and use it in Etsy and Shopify tags (e.g. "nirvana band tee",
+  "90s tv show tee").
+- Report it in the "graphic_reference" field (e.g. "Nirvana (band)",
+  "Friends (TV show)"), or null if none.
 
 ==========================================
 ETSY TAG RULES — CRITICAL (SEARCH-LED, CONVERSION-FOCUSED)
@@ -295,6 +311,7 @@ The ocr_text object is MANDATORY — you must report raw extracted text.
     "label_text": "Raw text from clothing labels (brand, size, material, made in) or 'No label text visible'",
     "measurement_text": "Raw text from measurement signs (e.g., 'Pit to Pit: 24') or 'No measurement sign visible'"
   },
+  "graphic_reference": "Named band/artist/film/TV show/team on the graphic, e.g. 'Nirvana (band)', or null",
   "title": "DETAILED: Brand + Department + GarmentType + Colour + Pattern + Neckline + Material + Size LAST, aim for 70-80 chars, NO null",
   "description_style_a": "[2-4 sentences]\\n\\nBrand: [value]\\nLabel Size: [value]\\n...",
   "description_style_b": "[2-4 sentences, slightly more descriptive]\\n\\nBrand: [value]\\n...",

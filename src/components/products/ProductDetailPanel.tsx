@@ -1208,6 +1208,7 @@ export function ProductDetailPanel({
               images={images}
               batchId={batchId}
               productId={product.id}
+              department={formData.department ?? product.department}
               onUpdateImage={onUpdateImage}
               onReorderImages={onReorderImages}
               onDeleteImage={onDeleteImage}
