@@ -15,6 +15,97 @@ interface RequestBody {
   fitStyle?: 'regular' | 'oversized' | 'tucked';
   styleOutfit?: boolean;
   outfitStyle?: 'stylish_casual' | 'streetwear' | 'vintage' | 'hipster' | 'cool' | 'vibrant' | 'chic';
+  /** Optional: what the item is (otherwise looked up from the photo's product) */
+  garmentType?: string;
+  title?: string;
+}
+
+// ---------------------------------------------------------------------------
+// What the item is decides the outfit around it
+// ---------------------------------------------------------------------------
+type GarmentCategory = 'skirt' | 'dress' | 'bottoms' | 'outerwear' | 'top' | 'unknown';
+
+function classifyGarment(text: string): GarmentCategory {
+  const t = ` ${text.toLowerCase()} `;
+  if (/\b(skirt|skort|kilt|mini skirt|midi skirt|maxi skirt)\b/.test(t)) return 'skirt';
+  if (/\b(dress|pinafore|dungaree dress|sundress|gown|playsuit|jumpsuit)\b/.test(t)) return 'dress';
+  if (/\b(trousers?|jeans|pants|chinos|joggers|cargos?|shorts|leggings|slacks|cords|corduroys|tracksuit bottoms?)\b/.test(t)) return 'bottoms';
+  if (/\b(jacket|coat|gilet|vest jacket|puffer|parka|blazer|bomber|windbreaker|anorak|trench|fleece|harrington|varsity)\b/.test(t)) return 'outerwear';
+  if (/\b(t-shirt|tee|tshirt|shirt|blouse|top|jumper|sweater|sweatshirt|hoodie|cardigan|polo|vest|tank|knit|jersey|rugby|crewneck|pullover|cami|bodysuit|crop)\b/.test(t)) return 'top';
+  return 'unknown';
+}
+
+const REAL_OUTFIT_RULES = `
+👗 REAL-WORLD OUTFIT RULES (MANDATORY)
+The outfit must be one a real, well-dressed person would actually wear today:
+- EXACTLY ONE lower-body garment. Never layer trousers, jeans, cargos or leggings under a skirt or dress.
+- Season and weather must make sense together (no puffer with shorts, no sandals with a heavy coat).
+- Styling items support the hero item; they never cover, hide or replace it.
+- Keep it simple and believable: no costume pieces, no clashing extra garments.`;
+
+function garmentRules(category: GarmentCategory, label: string): string {
+  const name = label ? ` (${label})` : '';
+  switch (category) {
+    case 'skirt':
+      return `
+🎯 HERO ITEM: A SKIRT${name}. THIS OVERRIDES ANY BOTTOMS IN THE STYLING DIRECTION.
+- The model wears THIS EXACT SKIRT as her only lower-body garment, at the waist, at EXACTLY the length shown in the input photo.
+- ABSOLUTELY NO trousers, jeans, cargos, joggers, leggings or shorts, not underneath, not instead, not anywhere.
+- Legs: sheer tights by default (black sheer 15-30 denier, or nude tights a shade darker than her skin). Bare legs only if the skirt is clearly summery.
+- Top: a simple top that suits the skirt: fitted fine knit, rollneck, tucked-in blouse or plain fitted tee, in a colour that complements it. Tuck it in or keep it short so the skirt's waistband shows.
+- Footwear: knee-high or ankle boots, loafers, Mary Janes or simple heels.
+- Optional: a short jacket or cardigan worn OPEN and ending above the skirt's hem. Never a long coat covering the skirt.
+- The output MUST clearly show the skirt. If the photo shows trousers or jeans, it is WRONG.`;
+    case 'dress':
+      return `
+🎯 HERO ITEM: A DRESS / ONE-PIECE${name}. THIS OVERRIDES ANY BOTTOMS IN THE STYLING DIRECTION.
+- The model wears THIS EXACT DRESS. NO trousers, jeans or leggings underneath or instead.
+- Legs: sheer black or slightly-darker nude tights, or bare legs for summery dresses.
+- Footwear and an optional open jacket/cardigan may be added; they must not hide the dress.
+- The output MUST clearly show the dress at its exact length.`;
+    case 'bottoms':
+      return `
+🎯 HERO ITEM: BOTTOMS${name}. THIS OVERRIDES ANY BOTTOMS IN THE STYLING DIRECTION.
+- The model wears THESE EXACT bottoms. Do not replace them with different trousers, jeans or a skirt.
+- Top: simple and plain, tucked in or cropped so the waistband, fit and length of the bottoms are visible.
+- Nothing long (coat, long shirt) that hides the bottoms.`;
+    case 'outerwear':
+      return `
+🎯 HERO ITEM: OUTERWEAR${name}.
+- The model wears THIS EXACT jacket/coat as the outer layer, the full garment visible.
+- Underneath: plain basics (simple tee or knit, plain trousers or jeans) that don't compete with it.`;
+    case 'top':
+      return `
+🎯 HERO ITEM: A TOP${name}.
+- The model wears THIS EXACT top, fully visible: any jacket or layer must be OPEN and must not cover prints or graphics.
+- Pair it with ONE plain lower-body garment that suits it (from the styling direction).`;
+    default:
+      return `
+🎯 HERO ITEM: First identify exactly what the input garment is (skirt, dress, trousers, jeans, shorts, top, jacket...).
+- The model wears THAT EXACT garment in its correct place on the body, and it must clearly be visible.
+- If it is a SKIRT or DRESS: no trousers, jeans or leggings at all; style with sheer black or slightly-darker nude tights.
+- If it is BOTTOMS: keep them exactly; plain tucked-in top.
+- Never replace the garment with a different type of garment.`;
+  }
+}
+
+async function lookupGarment(imageUrl: string): Promise<{ category: GarmentCategory; label: string }> {
+  try {
+    const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
+    const plain = imageUrl.split('?')[0];
+    const { data: img } = await admin.from('images').select('product_id').eq('url', plain).limit(1).maybeSingle();
+    if (!img?.product_id) return { category: 'unknown', label: '' };
+    const { data: product } = await admin
+      .from('products')
+      .select('garment_type, title')
+      .eq('id', img.product_id)
+      .maybeSingle();
+    const text = `${product?.garment_type || ''} ${product?.title || ''}`;
+    return { category: classifyGarment(text), label: (product?.garment_type || '').trim() };
+  } catch (err) {
+    console.warn('Could not look up garment type:', err);
+    return { category: 'unknown', label: '' };
+  }
 }
 
 const MAX_RETRIES = 2;
@@ -483,8 +574,10 @@ async function processModelTryOn(
   styleOutfit: boolean,
   outfitStyle: string,
   apiKey: string,
-  attempt: number = 1
+  attempt: number = 1,
+  garment: { category: GarmentCategory; label: string } = { category: 'unknown', label: '' }
 ): Promise<string> {
+  const GARMENT_BLOCK = garmentRules(garment.category, garment.label) + '\n' + REAL_OUTFIT_RULES;
   const modelData = MODEL_DESCRIPTIONS[modelId] || MODEL_DESCRIPTIONS['11111111-1111-1111-1111-111111111111'];
   const poseDescription = POSE_DESCRIPTIONS[poseType] || POSE_DESCRIPTIONS['front_neutral'];
   
@@ -614,9 +707,11 @@ ${poseDescription}
 
 ${stylingDirection}
 
+${GARMENT_BLOCK}
+
 STYLING RULES:
 1. The HERO GARMENT (input image) is the STAR - other items support it, don't compete
-2. Add complementary items: trousers/jeans, footwear, jacket/layers if appropriate
+2. Add complementary items that suit the hero item type (see HERO ITEM rules above; they override the styling direction)
 3. VARY the outfit styling each generation for buyer choice
 4. Colors of complementary items MUST work with the hero garment
 
@@ -624,7 +719,7 @@ STYLING RULES:
 Before outputting, verify:
 1. Does the model look like a REAL human being? (not AI-generated looking)
 2. Is it the SAME person as specified? (same face, same gender)
-3. Does the garment look EXACTLY like the input? (color, texture, graphics)
+3. Does the garment look EXACTLY like the input? (color, texture, graphics) Is it the SAME TYPE of garment (a skirt stays a skirt)?
 4. Is the skin texture natural? (pores visible, not airbrushed)
 5. Are the hands anatomically correct? (5 fingers, natural joints)
 
@@ -672,6 +767,8 @@ ${poseDescription}
 FIT STYLE:
 ${fitInstructions}
 
+${GARMENT_BLOCK}
+
 BACKGROUND & LIGHTING (ONLY ALLOWED ADJUSTMENTS):
 ✅ Background: soft cream/beige gradients, cool grey, warm to cool transitions, studio white
 ✅ Professional studio lighting with natural soft shadows
@@ -681,7 +778,7 @@ BACKGROUND & LIGHTING (ONLY ALLOWED ADJUSTMENTS):
 Before outputting, verify:
 1. Does the model look like a REAL human being? (not AI-generated looking)
 2. Is it the SAME person as specified? (same face, same gender)
-3. Does the garment look EXACTLY like the input? (color, texture, graphics)
+3. Does the garment look EXACTLY like the input? (color, texture, graphics) Is it the SAME TYPE of garment (a skirt stays a skirt)?
 4. Is the skin texture natural? (pores visible, not airbrushed)
 5. Are the hands anatomically correct? (5 fingers, natural joints)
 6. Does skin have natural imperfections? (not plastic/waxy)
@@ -755,7 +852,7 @@ The input image is your ONLY reference for the garment. Copy it EXACTLY - especi
     if (attempt < MAX_RETRIES) {
       console.log(`Retrying model try-on (attempt ${attempt + 1})...`);
       await new Promise(resolve => setTimeout(resolve, 1000));
-      return processModelTryOn(garmentImageUrl, modelId, modelReferenceUrl, poseType, fitStyle, styleOutfit, outfitStyle, apiKey, attempt + 1);
+      return processModelTryOn(garmentImageUrl, modelId, modelReferenceUrl, poseType, fitStyle, styleOutfit, outfitStyle, apiKey, attempt + 1, garment);
     }
     
     throw new Error('No processed image returned from AI after retries');
@@ -781,7 +878,9 @@ serve(async (req) => {
       poseId, 
       fitStyle = 'regular',
       styleOutfit = false,
-      outfitStyle = 'stylish_casual'
+      outfitStyle = 'stylish_casual',
+      garmentType,
+      title,
     }: RequestBody = await req.json();
     
     if (!garmentImageUrl) {
@@ -804,6 +903,12 @@ serve(async (req) => {
       outfitStyle
     });
 
+    // What is the item? (given, or looked up from the photo's product)
+    const garment = garmentType || title
+      ? { category: classifyGarment(`${garmentType || ''} ${title || ''}`), label: (garmentType || '').trim() }
+      : await lookupGarment(garmentImageUrl);
+    console.log('Garment for styling:', garment);
+
     const processedImage = await processModelTryOn(
       garmentImageUrl, 
       modelId, 
@@ -812,7 +917,9 @@ serve(async (req) => {
       fitStyle,
       styleOutfit,
       outfitStyle,
-      LOVABLE_API_KEY
+      LOVABLE_API_KEY,
+      1,
+      garment
     );
     
     console.log('Model try-on processing complete', { styleOutfit, outfitStyle });
