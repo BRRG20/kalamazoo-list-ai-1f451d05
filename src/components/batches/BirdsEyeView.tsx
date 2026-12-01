@@ -451,6 +451,21 @@ export function BirdsEyeView({
   useEffect(() => { safeProductsRef.current = safeProducts; }, [safeProducts]);
   useEffect(() => { onMoveImagesRef.current = onMoveImages; }, [onMoveImages]);
 
+  // Escape closes Birds Eye (unless typing in a field or a dialog is open on top)
+  const onCloseRef = useRef(onClose);
+  useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      const el = document.activeElement as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
+      if (document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')) return;
+      onCloseRef.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   // Tracks whether the user has made a product-selection action *inside*
   // Bird's Eye View. Selection carried over from the home-page grid should
   // NOT imply "merge intent", so the Merge button is gated on this flag.

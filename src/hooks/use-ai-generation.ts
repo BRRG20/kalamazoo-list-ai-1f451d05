@@ -10,7 +10,10 @@ export const BATCH_SIZE_OPTIONS = [5, 10, 20] as const;
 export type BatchSizeOption = typeof BATCH_SIZE_OPTIONS[number];
 
 const DEFAULT_BATCH_SIZE: BatchSizeOption = 20;
-const CONCURRENT_REQUESTS = 3; // Reduced to prevent overwhelming the event loop
+// Each listing takes ~17s of AI time (photo count barely matters), so running
+// more at once is the main speed lever. Rate-limit replies (429) are retried
+// with backoff below rather than failing the product.
+const CONCURRENT_REQUESTS = 5;
 
 interface GenerationResult {
   productId: string;
@@ -194,6 +197,13 @@ export function useAIGeneration({
       if (attempt.transient) {
         console.warn(`[AI] Transient error for ${sku}, retrying once after 1.2s backoff`);
         await new Promise(r => setTimeout(r, 1200));
+        attempt = await callGenerateListing();
+      }
+      // Rate limited ("slow down"): wait and retry up to twice instead of failing
+      for (let rl = 1; rl <= 2 && attempt.response.status === 429; rl++) {
+        const waitMs = 4000 * rl + Math.floor(Math.random() * 1000);
+        console.warn(`[AI] Rate limited for ${sku}, retrying in ${Math.round(waitMs / 1000)}s`);
+        await new Promise(r => setTimeout(r, waitMs));
         attempt = await callGenerateListing();
       }
 

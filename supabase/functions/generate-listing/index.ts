@@ -1272,6 +1272,8 @@ Unused – Authentic vintage garments that have never been worn, often with orig
         .replace(/\bnull\b/gi, '')
         .replace(/\bundefined\b/gi, '')
         .replace(/\bN\/A\b/gi, '')
+        // "Size Free Size" / "Size One Size" -> "Free Size" / "One Size"
+        .replace(/\bSize\s+((?:Free|One)\s+Size)\b/gi, '$1')
         .replace(/\s{2,}/g, ' ')
         .trim();
     }
