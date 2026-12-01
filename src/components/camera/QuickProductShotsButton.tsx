@@ -7,15 +7,18 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { MobileCaptureInterface } from './MobileCaptureInterface';
+import { MobileCaptureInterface, type CaptureSessionSummary } from './MobileCaptureInterface';
 
 interface QuickProductShotsButtonProps {
-  onComplete: (files: File[], notes: Map<string, { note?: string; hasStain?: boolean; type?: string; productIndex?: number }>) => void;
+  /** Batch the photos are saved into, as they're taken */
+  batchId: string;
+  onSessionDone?: (summary: CaptureSessionSummary) => Promise<void> | void;
   disabled?: boolean;
 }
 
 export function QuickProductShotsButton({
-  onComplete,
+  batchId,
+  onSessionDone,
   disabled = false,
 }: QuickProductShotsButtonProps) {
   const [showCapture, setShowCapture] = useState(false);
@@ -48,7 +51,8 @@ export function QuickProductShotsButton({
       <MobileCaptureInterface
         isOpen={showCapture}
         onClose={() => setShowCapture(false)}
-        onComplete={onComplete}
+        batchId={batchId}
+        onSessionDone={onSessionDone}
         mode="quick-product"
       />
     </>
@@ -56,12 +60,15 @@ export function QuickProductShotsButton({
 }
 
 interface BatchCaptureButtonProps {
-  onComplete: (files: File[], notes: Map<string, { note?: string; hasStain?: boolean; type?: string; productIndex?: number }>) => void;
+  /** Batch the photos are saved into, as they're taken */
+  batchId: string;
+  onSessionDone?: (summary: CaptureSessionSummary) => Promise<void> | void;
   disabled?: boolean;
 }
 
 export function BatchCaptureButton({
-  onComplete,
+  batchId,
+  onSessionDone,
   disabled = false,
 }: BatchCaptureButtonProps) {
   const [showCapture, setShowCapture] = useState(false);
@@ -85,7 +92,7 @@ export function BatchCaptureButton({
           <TooltipContent side="bottom" className="max-w-xs">
             <p className="font-medium mb-1">Continuous Batch Capture</p>
             <p className="text-xs text-muted-foreground">
-              Rapid-fire photo capture. Take multiple photos, add condition notes, then upload all at once.
+              Shoot one item, tap Next item, repeat. Every photo saves as you take it, and each item becomes a product.
             </p>
           </TooltipContent>
         </Tooltip>
@@ -94,7 +101,8 @@ export function BatchCaptureButton({
       <MobileCaptureInterface
         isOpen={showCapture}
         onClose={() => setShowCapture(false)}
-        onComplete={onComplete}
+        batchId={batchId}
+        onSessionDone={onSessionDone}
         mode="batch"
       />
     </>
@@ -102,12 +110,15 @@ export function BatchCaptureButton({
 }
 
 interface QuickProductBatchButtonProps {
-  onComplete: (files: File[], notes: Map<string, { note?: string; hasStain?: boolean; type?: string; productIndex?: number }>) => void;
+  /** Batch the photos are saved into, as they're taken */
+  batchId: string;
+  onSessionDone?: (summary: CaptureSessionSummary) => Promise<void> | void;
   disabled?: boolean;
 }
 
 export function QuickProductBatchButton({
-  onComplete,
+  batchId,
+  onSessionDone,
   disabled = false,
 }: QuickProductBatchButtonProps) {
   const [showCapture, setShowCapture] = useState(false);
@@ -141,7 +152,8 @@ export function QuickProductBatchButton({
       <MobileCaptureInterface
         isOpen={showCapture}
         onClose={() => setShowCapture(false)}
-        onComplete={onComplete}
+        batchId={batchId}
+        onSessionDone={onSessionDone}
         mode="quick-product-batch"
       />
     </>

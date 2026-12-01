@@ -1,5 +1,15 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
-import { Camera, Upload, X, Check, ChevronLeft, AlertCircle, Image as ImageIcon, Sparkles, ArrowRight } from 'lucide-react';
+import { Camera, Upload, X, Check, ChevronLeft, AlertCircle, Image as ImageIcon, Sparkles, ArrowRight, CloudUpload, CheckCircle2 } from 'lucide-react';
+import { toast } from 'sonner';
+import {
+  startCaptureSession,
+  addCapturedShot,
+  removeCapturedShot,
+  closeCaptureGroup,
+  endCaptureSession,
+  getSessionShotStatus,
+  subscribeCaptureQueue,
+} from '@/lib/capture-queue';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
@@ -15,17 +25,29 @@ interface CapturedImage {
   productIndex: number; // Which product this image belongs to
 }
 
+export interface CaptureSessionSummary {
+  sessionId: string;
+  batchId: string;
+  shots: number;
+  /** Number of items turned into products (0 = photos left for grouping) */
+  groupsClosed: number;
+}
+
 interface MobileCaptureInterfaceProps {
   isOpen: boolean;
   onClose: () => void;
-  onComplete: (images: File[], notes: Map<string, { note?: string; hasStain?: boolean; type?: string; productIndex?: number }>) => Promise<void> | void;
+  /** Batch the photos belong to. Every photo is saved to it as it's taken. */
+  batchId: string;
+  /** Called after Done/Close; photos are already saved (or saving). */
+  onSessionDone?: (summary: CaptureSessionSummary) => Promise<void> | void;
   mode: 'batch' | 'quick-product' | 'quick-product-batch';
 }
 
 export function MobileCaptureInterface({
   isOpen,
   onClose,
-  onComplete,
+  batchId,
+  onSessionDone,
   mode,
 }: MobileCaptureInterfaceProps) {
   const [capturedImages, setCapturedImages] = useState<CapturedImage[]>([]);
@@ -44,10 +66,17 @@ export function MobileCaptureInterface({
   const [currentProductIndex, setCurrentProductIndex] = useState(0);
   const [currentShotIndex, setCurrentShotIndex] = useState(0);
 
+  // Auto-save: one capture session per opening of the camera sheet
+  const sessionIdRef = useRef<string | null>(null);
+  const sessionReadyRef = useRef<Promise<string> | null>(null);
+  const closedGroupsRef = useRef<Set<number>>(new Set());
+  const [closedGroupCount, setClosedGroupCount] = useState(0);
+  const [shotStatus, setShotStatus] = useState<Map<string, 'pending' | 'uploaded'>>(new Map());
+
   // Get the right type array based on mode
   const shotTypes = mode === 'quick-product-batch' ? quickBatchTypes : quickProductTypes;
 
-  // Reset state when opening
+  // Reset state when opening, and start a new auto-save session
   useEffect(() => {
     if (isOpen) {
       setCapturedImages([]);
@@ -58,8 +87,56 @@ export function MobileCaptureInterface({
       setCurrentProductIndex(0);
       setCurrentShotIndex(0);
       setIsSaving(false);
+      closedGroupsRef.current = new Set();
+      setClosedGroupCount(0);
+      setShotStatus(new Map());
+      sessionIdRef.current = null;
+      sessionReadyRef.current = startCaptureSession(batchId, mode).then(id => {
+        sessionIdRef.current = id;
+        return id;
+      });
     }
+  }, [isOpen, batchId, mode]);
+
+  // Keep the "Saving… / Saved" ticks up to date
+  useEffect(() => {
+    if (!isOpen) return;
+    let alive = true;
+    const refresh = async () => {
+      const id = sessionIdRef.current;
+      if (!id) return;
+      const map = await getSessionShotStatus(id);
+      if (alive) setShotStatus(map);
+    };
+    const unsub = subscribeCaptureQueue(() => { void refresh(); });
+    const timer = setInterval(() => { void refresh(); }, 1500);
+    return () => {
+      alive = false;
+      unsub();
+      clearInterval(timer);
+    };
   }, [isOpen]);
+
+  // Save one photo to the device right away (upload continues in background)
+  const saveShot = useCallback(async (id: string, file: File, groupIndex: number) => {
+    try {
+      const sessionId = sessionIdRef.current ?? (await sessionReadyRef.current!);
+      await addCapturedShot({ id, sessionId, batchId, groupIndex, file });
+      setShotStatus(prev => new Map(prev).set(id, 'pending'));
+    } catch (err) {
+      console.error('[Camera] Could not save photo on device', err);
+      toast.error('Could not save a photo on this device. Keep the camera open and try Done to upload directly.');
+    }
+  }, [batchId]);
+
+  // Finish an item: its photos become one product once uploaded
+  const closeGroup = useCallback(async (groupIndex: number) => {
+    if (closedGroupsRef.current.has(groupIndex)) return;
+    closedGroupsRef.current.add(groupIndex);
+    setClosedGroupCount(closedGroupsRef.current.size);
+    const sessionId = sessionIdRef.current ?? (await sessionReadyRef.current!);
+    await closeCaptureGroup(sessionId, batchId, groupIndex);
+  }, [batchId]);
 
   const handleCapture = useCallback(() => {
     fileInputRef.current?.click();
@@ -110,9 +187,18 @@ export function MobileCaptureInterface({
     }
 
     setCapturedImages(prev => [...prev, ...newImages]);
+    // Save every photo on the device immediately (survives freezes/reloads)
+    for (const img of newImages) {
+      void saveShot(img.id, img.file, img.productIndex);
+    }
     
     if (mode === 'quick-product-batch') {
       const totalShots = currentShotIndex + files.length;
+      // Any product that just reached 4 shots is finished
+      const finishedUpTo = currentProductIndex + Math.floor(totalShots / 4);
+      for (let g = currentProductIndex; g < finishedUpTo; g++) {
+        void closeGroup(g);
+      }
       const newProductIndex = Math.floor(totalShots / 4);
       const newShotIndex = totalShots % 4;
       setCurrentProductIndex(prev => prev + Math.floor((currentShotIndex + files.length) / 4));
@@ -123,9 +209,11 @@ export function MobileCaptureInterface({
 
     // Reset input to allow re-selecting same file
     event.target.value = '';
-  }, [mode, currentShotIndex, currentProductIndex]);
+  }, [mode, currentShotIndex, currentProductIndex, saveShot, closeGroup]);
 
   const handleRemoveImage = useCallback((id: string) => {
+    // Remove the saved copy too (on device and, if uploaded, from the batch)
+    void removeCapturedShot(id);
     setCapturedImages(prev => {
       const updated = prev.filter(img => img.id !== id);
       // Revoke object URL to prevent memory leaks
@@ -178,6 +266,10 @@ export function MobileCaptureInterface({
 
   // Advance to next product in batch mode
   const handleNextProduct = useCallback(() => {
+    // The current product is finished: its photos become a product
+    if (capturedImages.some(img => img.productIndex === currentProductIndex)) {
+      void closeGroup(currentProductIndex);
+    }
     // Complete current product's 4 shots (fill remaining with undefined)
     const remainingShots = 4 - currentShotIndex;
     if (remainingShots > 0 && currentShotIndex > 0) {
@@ -189,61 +281,48 @@ export function MobileCaptureInterface({
       setCurrentProductIndex(prev => prev + 1);
       setCurrentShotIndex(0);
     }
-  }, [currentShotIndex]);
+  }, [currentShotIndex, currentProductIndex, capturedImages, closeGroup]);
+
+  // Batch mode: finish the current item and start the next one
+  const handleNextItem = useCallback(() => {
+    const count = capturedImages.filter(img => img.productIndex === currentProductIndex).length;
+    if (count === 0) return;
+    void closeGroup(currentProductIndex);
+    setCurrentProductIndex(prev => prev + 1);
+    toast.success(`Item ${currentProductIndex + 1} saved (${count} photo${count !== 1 ? 's' : ''})`);
+  }, [capturedImages, currentProductIndex, closeGroup]);
 
   const handleComplete = useCallback(async () => {
     if (isSaving) return; // Prevent double-tap
     setIsSaving(true);
-    
-    const files = capturedImages.map(img => img.file);
-    const notes = new Map<string, { note?: string; hasStain?: boolean; type?: string; productIndex?: number }>();
-    
-    capturedImages.forEach((img) => {
-      // Use file name as key for matching after upload
-      notes.set(img.file.name, {
-        note: img.note,
-        hasStain: img.hasStain,
-        type: img.type,
-        productIndex: img.productIndex,
-      });
-    });
-
     try {
-      // CRITICAL: Await persistence before closing to prevent data loss
-      await onComplete(files, notes);
-
-      // Cleanup object URLs only after successful persistence
-      capturedImages.forEach(img => URL.revokeObjectURL(img.previewUrl));
-
-      onClose();
-    } catch (error) {
-      // Parent handler already surfaced a detailed toast (e.g. "Saved X of Y").
-      // Keep the sheet open so the user can review/retry without losing captures.
-      // If the parent reported which file names made it to DB, drop them from
-      // the sheet so a retry only uploads the missing ones (no duplicates).
-      console.error('Camera capture persistence failed:', error);
-
-      const persistedFileNames: string[] | undefined =
-        (error as Error & { persistedFileNames?: string[] })?.persistedFileNames;
-
-      if (persistedFileNames && persistedFileNames.length > 0) {
-        const persistedSet = new Set(persistedFileNames);
-        setCapturedImages(prev => {
-          const kept: typeof prev = [];
-          for (const img of prev) {
-            if (persistedSet.has(img.file.name)) {
-              URL.revokeObjectURL(img.previewUrl);
-            } else {
-              kept.push(img);
-            }
-          }
-          return kept;
-        });
+      const sessionId = sessionIdRef.current ?? (await sessionReadyRef.current!);
+      const hasCurrent = capturedImages.some(img => img.productIndex === currentProductIndex);
+      // Finish the last item. In plain batch mode this only happens if you used
+      // "Next item" at least once; otherwise the photos stay unassigned for
+      // AI Smart Match / Auto-group, as before.
+      if (hasCurrent && (mode !== 'batch' || closedGroupsRef.current.size > 0)) {
+        await closeGroup(currentProductIndex);
       }
-
+      await endCaptureSession(sessionId);
+      capturedImages.forEach(img => URL.revokeObjectURL(img.previewUrl));
+      const summary: CaptureSessionSummary = {
+        sessionId,
+        batchId,
+        shots: capturedImages.length,
+        groupsClosed: closedGroupsRef.current.size,
+      };
+      onClose();
+      // Parent refreshes the batch once uploads finish (photos are already safe)
+      await onSessionDone?.(summary);
+    } catch (error) {
+      console.error('Camera capture finish failed:', error);
+      toast.error('Something went wrong finishing the capture. Your photos are saved on this device and will keep uploading.');
+      onClose();
+    } finally {
       setIsSaving(false);
     }
-  }, [capturedImages, onComplete, onClose, isSaving]);
+  }, [isSaving, capturedImages, currentProductIndex, mode, closeGroup, batchId, onClose, onSessionDone]);
 
   if (!isOpen) return null;
 
@@ -252,7 +331,14 @@ export function MobileCaptureInterface({
   // Calculate product counts for batch mode
   const productCount = mode === 'quick-product-batch' 
     ? Math.max(1, Math.ceil(capturedImages.length / 4))
+    : mode === 'batch'
+    ? Math.max(1, currentProductIndex + 1, ...capturedImages.map(img => img.productIndex + 1))
     : 1;
+  const groupedView = mode === 'quick-product-batch' || mode === 'batch';
+  const itemWord = mode === 'batch' ? 'Item' : 'Product';
+  const savingCount = capturedImages.filter(img => shotStatus.get(img.id) !== 'uploaded').length;
+  const savedCount = capturedImages.length - savingCount;
+  const currentItemCount = capturedImages.filter(img => img.productIndex === currentProductIndex).length;
   
   // Get images for current product preview in batch mode
   const currentProductImages = mode === 'quick-product-batch'
@@ -274,9 +360,15 @@ export function MobileCaptureInterface({
 
       {/* Header */}
       <div className="flex items-center justify-between p-4 border-b bg-card">
-        <Button variant="ghost" size="sm" onClick={onClose}>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => (capturedImages.length > 0 ? handleComplete() : onClose())}
+          disabled={isSaving}
+          title="Close - photos are already saved"
+        >
           <X className="w-5 h-5 mr-1" />
-          Cancel
+          Close
         </Button>
         <div className="text-center">
           <h2 className="font-semibold">
@@ -289,9 +381,20 @@ export function MobileCaptureInterface({
           <p className="text-xs text-muted-foreground">
             {mode === 'quick-product-batch' 
               ? `${capturedImages.length} shots • ${productCount} product${productCount !== 1 ? 's' : ''}`
+              : mode === 'batch'
+              ? `${capturedImages.length} photo${capturedImages.length !== 1 ? 's' : ''} • ${productCount} item${productCount !== 1 ? 's' : ''}`
               : `${capturedImages.length} image${capturedImages.length !== 1 ? 's' : ''} captured`
             }
           </p>
+          {capturedImages.length > 0 && (
+            <p className={cn('text-[11px] flex items-center justify-center gap-1', savingCount > 0 ? 'text-amber-600' : 'text-green-600')}>
+              {savingCount > 0 ? (
+                <><CloudUpload className="w-3 h-3" /> Saved on phone • uploading {savingCount}…</>
+              ) : (
+                <><CheckCircle2 className="w-3 h-3" /> All {savedCount} saved</>
+              )}
+            </p>
+          )}
         </div>
         <Button 
           variant="default" 
@@ -303,6 +406,28 @@ export function MobileCaptureInterface({
           {isSaving ? 'Saving...' : 'Done'}
         </Button>
       </div>
+
+      {/* Batch mode: one item at a time */}
+      {mode === 'batch' && (
+        <div className="p-3 bg-primary/5 border-b border-primary/20 flex items-center justify-between gap-2">
+          <div className="text-sm">
+            <span className="font-medium">{itemWord} #{currentProductIndex + 1}</span>
+            <span className="text-muted-foreground"> — {currentItemCount} photo{currentItemCount !== 1 ? 's' : ''}</span>
+            <p className="text-[11px] text-muted-foreground">
+              Shoot one item, then tap Next item. Each item becomes a product.
+            </p>
+          </div>
+          <Button
+            size="sm"
+            onClick={handleNextItem}
+            disabled={currentItemCount === 0 || isSaving}
+            className="shrink-0"
+          >
+            <ArrowRight className="w-4 h-4 mr-1" />
+            Next item
+          </Button>
+        </div>
+      )}
 
       {/* Quick Product Batch Mode Guide */}
       {mode === 'quick-product-batch' && (
@@ -386,7 +511,7 @@ export function MobileCaptureInterface({
         ) : (
           <div className="space-y-4">
             {/* Group images by product in batch mode */}
-            {mode === 'quick-product-batch' ? (
+            {groupedView ? (
               Array.from({ length: productCount }).map((_, productIdx) => {
                 const productImages = capturedImages.filter(img => img.productIndex === productIdx);
                 if (productImages.length === 0) return null;
@@ -395,10 +520,13 @@ export function MobileCaptureInterface({
                   <div key={productIdx} className="border border-border rounded-lg p-3">
                     <div className="flex items-center justify-between mb-2">
                       <span className="text-sm font-medium text-foreground">
-                        Product #{productIdx + 1}
+                        {itemWord} #{productIdx + 1}
+                        {closedGroupsRef.current.has(productIdx) && (
+                          <Badge variant="outline" className="ml-2 text-[10px] text-green-700 border-green-600">done</Badge>
+                        )}
                       </span>
                       <span className="text-xs text-muted-foreground">
-                        {productImages.length}/4 shots
+                        {mode === 'quick-product-batch' ? `${productImages.length}/4 shots` : `${productImages.length} photo${productImages.length !== 1 ? 's' : ''}`}
                       </span>
                     </div>
                     <div className="grid grid-cols-4 gap-2">
@@ -426,6 +554,13 @@ export function MobileCaptureInterface({
                               <AlertCircle className="w-2 h-2" />
                             </Badge>
                           )}
+
+                          {/* Saved / saving */}
+                          <span className="absolute bottom-1 right-1 rounded-full bg-black/60 p-0.5" title={shotStatus.get(image.id) === 'uploaded' ? 'Saved' : 'Saved on phone, uploading'}>
+                            {shotStatus.get(image.id) === 'uploaded'
+                              ? <CheckCircle2 className="w-3 h-3 text-green-400" />
+                              : <CloudUpload className="w-3 h-3 text-amber-300" />}
+                          </span>
 
                           {/* Overlay actions on tap/hover */}
                           <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-1">
@@ -486,6 +621,13 @@ export function MobileCaptureInterface({
                         Note
                       </Badge>
                     )}
+
+                    {/* Saved / saving */}
+                    <span className="absolute bottom-2 right-2 rounded-full bg-black/60 p-1" title={shotStatus.get(image.id) === 'uploaded' ? 'Saved' : 'Saved on phone, uploading'}>
+                      {shotStatus.get(image.id) === 'uploaded'
+                        ? <CheckCircle2 className="w-4 h-4 text-green-400" />
+                        : <CloudUpload className="w-4 h-4 text-amber-300" />}
+                    </span>
 
                     {/* Overlay actions */}
                     <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">

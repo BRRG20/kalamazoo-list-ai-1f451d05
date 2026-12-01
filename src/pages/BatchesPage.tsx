@@ -2,6 +2,8 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 import { prefetchImageUrls } from '@/lib/storage-url';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
+import { waitForCaptureSession, subscribeCaptureQueue, getPendingShotCount, kickCaptureQueue } from '@/lib/capture-queue';
+import type { CaptureSessionSummary } from '@/components/camera/MobileCaptureInterface';
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { AppLayout } from '@/components/layout/AppLayout';
@@ -174,6 +176,8 @@ export default function BatchesPage() {
   // Desktop: batch list collapses to a slim strip while a batch is open
   const [batchListOpen, setBatchListOpen] = useState(true);
   const confirmingGroupingRef = useRef(false);
+  const selectedBatchIdRef = useRef<string | null>(null);
+  const handleLoadAllImagesIntoGroupsRef = useRef<(() => Promise<void>) | null>(null);
   const [isMatching, setIsMatching] = useState(false);
   const [matchingProgress, setMatchingProgress] = useState<MatchingProgress>({ current: 0, total: 0, currentBatch: 0, totalBatches: 0 });
   const [isConfirmingGrouping, setIsConfirmingGrouping] = useState(false);
@@ -398,168 +402,36 @@ const handleSelectBatch = useCallback((id: string) => {
     }
   }, [selectedBatchId, uploadImagesAligned, addImagesToBatch]);
 
-  // Turn captured photos into products using the group number chosen while
-  // shooting. Returns how many products were created. If everything was shot
-  // as one group, returns 0 so the caller can fall back to the grouping view.
-  const createProductsFromCaptureGroups = useCallback(async (
-    pairs: { file: File; url: string }[],
-    notes: Map<string, { productIndex?: number }>
-  ): Promise<number> => {
-    const groups = new Map<number, string[]>();
-    for (const { file, url } of pairs) {
-      const idx = notes.get(file.name)?.productIndex ?? 0;
-      if (!groups.has(idx)) groups.set(idx, []);
-      groups.get(idx)!.push(url);
-    }
-    if (groups.size <= 1) return 0;
+  // Camera sessions save every photo as it's taken (see capture-queue). When a
+  // session finishes, wait for its uploads, refresh the batch, and if the
+  // photos weren't split into items, show them for grouping.
+  const handleCaptureSessionDone = useCallback(async (summary: CaptureSessionSummary) => {
+    if (summary.shots === 0) return;
+    const toastId = toast.loading(`Saving ${summary.shots} photo(s)…`);
+    const result = await waitForCaptureSession(summary.sessionId, 180000);
+    toast.dismiss(toastId);
 
-    let created = 0;
-    // Create in shooting order so product 1 is the first group shot
-    for (const idx of [...groups.keys()].sort((a, b) => a - b)) {
-      try {
-        const product = await createProductWithImages(groups.get(idx)!);
-        if (product) created++;
-      } catch (e) {
-        console.error('[CAMERA] Failed to create product for group', idx, e);
-      }
-    }
-    await refetchProducts();
-    forceRefreshImages();
-    return created;
-  }, [createProductWithImages, refetchProducts, forceRefreshImages]);
-
-  // Camera capture handler - routes camera images through the same upload
-  // pipeline. On partial failure we throw a structured error carrying the list
-  // of file names that *did* succeed, so MobileCaptureInterface can drop them
-  // from the sheet and only retry the missing ones (preventing duplicate
-  // uploads of images that already landed).
-  const handleCameraCapture = useCallback(async (
-    files: File[],
-    notes: Map<string, { note?: string; hasStain?: boolean; type?: string }>
-  ) => {
-    if (!selectedBatchId || files.length === 0) return;
-
-    warnAboutLargeFiles(files);
-    toast.info(`Processing ${files.length} camera image(s)...`);
-
-    const aligned = await uploadImagesAligned(files, selectedBatchId);
-    const uploadFailed = aligned.filter(u => u === null).length;
-
-    // Track which files made it to DB (for retry dedup)
-    const uploadedPairs: { file: File; url: string }[] = [];
-    for (let i = 0; i < files.length; i++) {
-      const url = aligned[i];
-      if (url) uploadedPairs.push({ file: files[i], url });
+    if (summary.batchId === selectedBatchIdRef.current) {
+      await refetchProducts();
+      forceRefreshImages();
     }
 
-    const inserted = uploadedPairs.length > 0
-      ? await addImagesToBatch(selectedBatchId, uploadedPairs.map(p => p.url), 0)
-      : [];
-
-    const persistedUrls: string[] = [];
-    const persistedFileNames: string[] = [];
-    let dbFailed = 0;
-    for (let i = 0; i < uploadedPairs.length; i++) {
-      if (inserted[i]) {
-        persistedUrls.push(uploadedPairs[i].url);
-        persistedFileNames.push(uploadedPairs[i].file.name);
-        const noteData = notes.get(uploadedPairs[i].file.name);
-        if (noteData && (noteData.note || noteData.hasStain)) {
-          console.log(`[CAMERA] ${uploadedPairs[i].file.name} note:`, noteData);
-        }
-      } else {
-        dbFailed++;
-      }
-    }
-
-    let createdProducts = 0;
-    if (persistedUrls.length > 0) {
-      const persistedPairs = uploadedPairs.filter((_, i) => inserted[i]);
-      createdProducts = await createProductsFromCaptureGroups(persistedPairs, notes as any);
-      if (createdProducts === 0) {
-        // One group only: show the photos in the grouping view so they don't vanish
-        setPendingImageUrls(prev => [...prev, ...persistedUrls]);
-        setShowGroupManager(true);
-      }
-    }
-
-    const lost = uploadFailed + dbFailed;
-    if (lost > 0 && persistedUrls.length > 0) {
-      toast.warning(`Saved ${persistedUrls.length} of ${files.length} images. ${lost} failed — please retry the missing ones.`);
-      const err = new Error(`${lost} camera image(s) failed`) as Error & { persistedFileNames?: string[] };
-      err.persistedFileNames = persistedFileNames;
-      throw err;
-    } else if (lost > 0) {
-      toast.error(`All ${files.length} camera image(s) failed to save. Please retry.`);
-      throw new Error('All camera uploads failed');
-    } else if (createdProducts > 0) {
-      toast.success(`${persistedUrls.length} photo(s) saved as ${createdProducts} product(s).`);
+    if (result.pending > 0) {
+      toast.warning(
+        `${result.uploaded} saved, ${result.pending} still uploading. They're stored on this device and will finish automatically, even if you close the app.`,
+        { duration: 10000 }
+      );
+    } else if (result.products > 0) {
+      toast.success(`${result.uploaded} photo(s) saved as ${result.products} product(s).`);
     } else {
-      toast.success(`${persistedUrls.length} camera image(s) uploaded. Group them, or click "Auto-group".`);
-    }
-  }, [selectedBatchId, uploadImagesAligned, addImagesToBatch, createProductsFromCaptureGroups]);
-
-  // Quick Product Shots handler - same pattern as camera capture, including
-  // per-file retry-dedup via structured error on partial failure.
-  const handleQuickProductCapture = useCallback(async (
-    files: File[],
-    notes: Map<string, { note?: string; hasStain?: boolean; type?: string }>
-  ) => {
-    if (!selectedBatchId || files.length === 0) return;
-
-    warnAboutLargeFiles(files);
-    toast.info(`Processing ${files.length} quick product shot(s)...`);
-
-    const aligned = await uploadImagesAligned(files, selectedBatchId);
-    const uploadFailed = aligned.filter(u => u === null).length;
-
-    const uploadedPairs: { file: File; url: string }[] = [];
-    for (let i = 0; i < files.length; i++) {
-      const url = aligned[i];
-      if (url) uploadedPairs.push({ file: files[i], url });
+      toast.success(`${result.uploaded} photo(s) saved. Group them with AI Smart Match or Auto-group.`);
     }
 
-    const inserted = uploadedPairs.length > 0
-      ? await addImagesToBatch(selectedBatchId, uploadedPairs.map(p => p.url), 0)
-      : [];
-
-    const persistedUrls: string[] = [];
-    const persistedFileNames: string[] = [];
-    let dbFailed = 0;
-    for (let i = 0; i < uploadedPairs.length; i++) {
-      if (inserted[i]) {
-        persistedUrls.push(uploadedPairs[i].url);
-        persistedFileNames.push(uploadedPairs[i].file.name);
-      } else {
-        dbFailed++;
-      }
+    // Not split into items: show the new photos in the grouping view
+    if (summary.groupsClosed === 0 && result.uploaded > 0 && summary.batchId === selectedBatchIdRef.current) {
+      await handleLoadAllImagesIntoGroupsRef.current?.();
     }
-
-    let createdProducts = 0;
-    if (persistedUrls.length > 0) {
-      const persistedPairs = uploadedPairs.filter((_, i) => inserted[i]);
-      createdProducts = await createProductsFromCaptureGroups(persistedPairs, notes as any);
-      if (createdProducts === 0) {
-        setPendingImageUrls(prev => [...prev, ...persistedUrls]);
-        setShowGroupManager(true);
-      }
-    }
-
-    const lost = uploadFailed + dbFailed;
-    if (lost > 0 && persistedUrls.length > 0) {
-      toast.warning(`Saved ${persistedUrls.length} of ${files.length} shots. ${lost} failed — please retry the missing ones.`);
-      const err = new Error(`${lost} quick shot(s) failed`) as Error & { persistedFileNames?: string[] };
-      err.persistedFileNames = persistedFileNames;
-      throw err;
-    } else if (lost > 0) {
-      toast.error(`All ${files.length} quick shot(s) failed to save. Please retry.`);
-      throw new Error('All quick shots failed');
-    } else {
-      toast.success(createdProducts > 0
-        ? `${persistedUrls.length} shot(s) saved as ${createdProducts} product(s).`
-        : `${persistedUrls.length} quick shot(s) uploaded. Group them and use "Expand Images" to generate additional listing photos.`);
-    }
-  }, [selectedBatchId, uploadImagesAligned, addImagesToBatch, createProductsFromCaptureGroups]);
+  }, [refetchProducts, forceRefreshImages]);
 
   // AI Image Expansion handler - queue-based batch expand up to 50 items
   const handleExpandProductImages = useCallback(async (productIds: string | string[], mode: 'product_photos' | 'ai_model', shotCount?: number) => {
@@ -826,6 +698,35 @@ const handleSelectBatch = useCallback((id: string) => {
     const assignedCount = totalImages - unassigned.length;
     toast.success(`Loaded ${totalImages} images (${assignedCount} assigned, ${unassigned.length} unassigned)`);
   }, [selectedBatchId, fetchImagesForBatch, products, deleteEmptyProducts]);
+  handleLoadAllImagesIntoGroupsRef.current = handleLoadAllImagesIntoGroups;
+  selectedBatchIdRef.current = selectedBatchId;
+
+  // Finish any camera photos left on this device by a freeze/crash/reload,
+  // and refresh the open batch whenever background uploads land.
+  useEffect(() => {
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const unsub = subscribeCaptureQueue((e) => {
+      const current = selectedBatchIdRef.current;
+      if (current && e.batchIds.includes(current)) {
+        if (refreshTimer) clearTimeout(refreshTimer);
+        refreshTimer = setTimeout(() => {
+          void refetchProducts();
+          forceRefreshImages();
+        }, 1500);
+      }
+    });
+    getPendingShotCount().then(n => {
+      if (n > 0) {
+        toast.info(`Finishing ${n} camera photo(s) saved on this device…`, { duration: 6000 });
+      }
+      kickCaptureQueue();
+    }).catch(err => console.error('[capture-queue] resume failed', err));
+    return () => {
+      unsub();
+      if (refreshTimer) clearTimeout(refreshTimer);
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Regroup selected products - collect their images and re-chunk them
   const handleRegroupSelectedProducts = useCallback(async (productIds: string[], imagesPerProduct: number) => {
@@ -2535,8 +2436,7 @@ const handleSelectBatch = useCallback((id: string) => {
               }}
               onDeleteEmptyProducts={handleDeleteEmptyProducts}
               onCreateProductFromImageIds={handleCreateProductFromImageIds}
-              onCameraCapture={handleCameraCapture}
-              onQuickProductCapture={handleQuickProductCapture}
+              onCaptureSessionDone={handleCaptureSessionDone}
               onExpandProductImages={handleExpandProductImages}
               isExpandingImages={isExpandingImages}
               onCancelExpand={cancelExpandBatch}

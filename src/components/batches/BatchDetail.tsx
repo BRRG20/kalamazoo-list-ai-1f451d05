@@ -10,6 +10,7 @@ import { useModelTryOn, type PoseType, type FitStyle, type OutfitStyle } from '@
 import { useImageExpansion } from '@/hooks/use-image-expansion';
 import { ModelTryOnDialog } from '@/components/model-tryon/ModelTryOnDialog';
 import { BatchCaptureButton, QuickProductShotsButton } from '@/components/camera/QuickProductShotsButton';
+import type { CaptureSessionSummary } from '@/components/camera/MobileCaptureInterface';
 import {
   Upload, 
   Sparkles, 
@@ -187,8 +188,8 @@ interface BatchDetailProps {
   // Delete single image by ID (for ProductCard)
   onDeleteImageById?: (imageId: string, productId: string) => Promise<void>;
   // Camera capture handlers
-  onCameraCapture?: (files: File[], notes: Map<string, { note?: string; hasStain?: boolean; type?: string }>) => void;
-  onQuickProductCapture?: (files: File[], notes: Map<string, { note?: string; hasStain?: boolean; type?: string }>) => void;
+  /** Called when a camera session finishes (photos are saved as they're taken) */
+  onCaptureSessionDone?: (summary: CaptureSessionSummary) => Promise<void> | void;
   // AI Image Expansion - now requires mode selection
   onExpandProductImages?: (productIds: string | string[], mode: 'product_photos' | 'ai_model', shotCount?: number) => void;
   isExpandingImages?: boolean;
@@ -294,8 +295,7 @@ export function BatchDetail({
   onMarkAsPending,
   onHideProduct,
   onDeleteImageById,
-  onCameraCapture,
-  onQuickProductCapture,
+  onCaptureSessionDone,
   onExpandProductImages,
   isExpandingImages,
   onCancelExpand,
@@ -1345,18 +1345,16 @@ export function BatchDetail({
               )}
               
               {/* Camera Capture Buttons */}
-              {onCameraCapture && (
-                <BatchCaptureButton
-                  onComplete={onCameraCapture}
-                  disabled={isUploading}
-                />
-              )}
-              {onQuickProductCapture && (
-                <QuickProductShotsButton
-                  onComplete={onQuickProductCapture}
-                  disabled={isUploading}
-                />
-              )}
+              <BatchCaptureButton
+                batchId={batch.id}
+                onSessionDone={onCaptureSessionDone}
+                disabled={isUploading}
+              />
+              <QuickProductShotsButton
+                batchId={batch.id}
+                onSessionDone={onCaptureSessionDone}
+                disabled={isUploading}
+              />
             </div>
 
             <div className="flex items-center gap-1 md:gap-2">

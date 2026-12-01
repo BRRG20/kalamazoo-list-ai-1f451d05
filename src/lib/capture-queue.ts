@@ -1,0 +1,492 @@
+/**
+ * Crash-proof camera saving.
+ *
+ * Every photo taken in the camera sheet is written to IndexedDB on the device
+ * the moment it's captured, then uploaded in the background (storage file +
+ * images row). If the app freezes, the tab reloads or the phone kills the page
+ * while the camera is open, anything not yet uploaded is still on the device
+ * and is finished automatically the next time the Lister opens.
+ *
+ * Photos are also grouped: pressing "Next item" closes the current group, and
+ * a closed group becomes a product (with its photos attached) as soon as all
+ * of its photos have uploaded. Groups that are never closed stay as
+ * unassigned photos in the batch, ready for grouping.
+ */
+import { supabase } from '@/integrations/supabase/client';
+
+const DB_NAME = 'kalamazoo-capture';
+const DB_VERSION = 1;
+const BUCKET = 'product-images';
+const STALE_SESSION_MS = 12 * 60 * 60 * 1000; // tidy finished-but-unclosed sessions after 12h
+
+export type CaptureMode = 'batch' | 'quick-product' | 'quick-product-batch';
+
+interface ShotRecord {
+  id: string;
+  sessionId: string;
+  batchId: string;
+  groupIndex: number;
+  mime: string;
+  blob?: Blob; // dropped once uploaded, to free device space
+  createdAt: number;
+  status: 'pending' | 'uploaded';
+  removed?: boolean;
+  attempts: number;
+  imageId?: string;
+  url?: string;
+}
+
+interface GroupRecord {
+  key: string; // `${sessionId}:${groupIndex}`
+  sessionId: string;
+  batchId: string;
+  groupIndex: number;
+  closed: boolean;
+  productId?: string; // set once the product exists ('none' if the group ended up empty)
+}
+
+interface SessionRecord {
+  sessionId: string;
+  batchId: string;
+  mode: CaptureMode;
+  startedAt: number;
+  ended: boolean;
+}
+
+export interface QueueEvent {
+  pending: number;
+  batchIds: string[]; // batches whose data changed (uploads / products)
+  productsCreated: number;
+}
+
+// ---------------------------------------------------------------------------
+// Tiny IndexedDB helpers
+// ---------------------------------------------------------------------------
+let dbPromise: Promise<IDBDatabase> | null = null;
+
+function openDb(): Promise<IDBDatabase> {
+  if (!dbPromise) {
+    dbPromise = new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('shots')) {
+          const s = db.createObjectStore('shots', { keyPath: 'id' });
+          s.createIndex('sessionId', 'sessionId');
+          s.createIndex('status', 'status');
+        }
+        if (!db.objectStoreNames.contains('groups')) {
+          const g = db.createObjectStore('groups', { keyPath: 'key' });
+          g.createIndex('sessionId', 'sessionId');
+        }
+        if (!db.objectStoreNames.contains('sessions')) {
+          db.createObjectStore('sessions', { keyPath: 'sessionId' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => {
+        dbPromise = null;
+        reject(req.error);
+      };
+    });
+  }
+  return dbPromise;
+}
+
+function reqToPromise<T>(req: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function put(store: 'shots' | 'groups' | 'sessions', value: unknown): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite');
+    tx.objectStore(store).put(value);
+    // Resolve only once the write is durable
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+async function get<T>(store: 'shots' | 'groups' | 'sessions', key: string): Promise<T | undefined> {
+  const db = await openDb();
+  return reqToPromise(db.transaction(store).objectStore(store).get(key)) as Promise<T | undefined>;
+}
+
+async function getAll<T>(store: 'shots' | 'groups' | 'sessions'): Promise<T[]> {
+  const db = await openDb();
+  return reqToPromise(db.transaction(store).objectStore(store).getAll()) as Promise<T[]>;
+}
+
+async function del(store: 'shots' | 'groups' | 'sessions', key: string): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite');
+    tx.objectStore(store).delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+const listeners = new Set<(e: QueueEvent) => void>();
+
+export function subscribeCaptureQueue(fn: (e: QueueEvent) => void): () => void {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+function emit(e: QueueEvent) {
+  for (const fn of listeners) {
+    try {
+      fn(e);
+    } catch (err) {
+      console.error('[capture-queue] listener error', err);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Public API used by the camera sheet
+// ---------------------------------------------------------------------------
+function newId(): string {
+  return (crypto as any).randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+export async function startCaptureSession(batchId: string, mode: CaptureMode): Promise<string> {
+  const sessionId = newId();
+  await put('sessions', { sessionId, batchId, mode, startedAt: Date.now(), ended: false } as SessionRecord);
+  return sessionId;
+}
+
+/**
+ * Save a captured photo on the device. Resolves once it is safely stored in
+ * IndexedDB (upload continues in the background).
+ */
+export async function addCapturedShot(params: {
+  id: string;
+  sessionId: string;
+  batchId: string;
+  groupIndex: number;
+  file: Blob;
+}): Promise<void> {
+  const record: ShotRecord = {
+    id: params.id,
+    sessionId: params.sessionId,
+    batchId: params.batchId,
+    groupIndex: params.groupIndex,
+    mime: params.file.type || 'image/jpeg',
+    blob: params.file,
+    createdAt: Date.now(),
+    status: 'pending',
+    attempts: 0,
+  };
+  await put('shots', record);
+  kickCaptureQueue();
+}
+
+/** Remove a photo the user deleted in the camera sheet (local or already uploaded). */
+export async function removeCapturedShot(id: string): Promise<void> {
+  const shot = await get<ShotRecord>('shots', id);
+  if (!shot) return;
+  await put('shots', { ...shot, removed: true });
+  kickCaptureQueue();
+}
+
+/** Mark a group (one item) as finished; it becomes a product once uploaded. */
+export async function closeCaptureGroup(sessionId: string, batchId: string, groupIndex: number): Promise<void> {
+  const key = `${sessionId}:${groupIndex}`;
+  const existing = await get<GroupRecord>('groups', key);
+  if (existing?.closed) return;
+  await put('groups', { key, sessionId, batchId, groupIndex, closed: true } as GroupRecord);
+  kickCaptureQueue();
+}
+
+export async function endCaptureSession(sessionId: string): Promise<void> {
+  const s = await get<SessionRecord>('sessions', sessionId);
+  if (s) await put('sessions', { ...s, ended: true });
+  kickCaptureQueue();
+}
+
+/** Per-photo upload state for one session (for the "Saved" ticks). */
+export async function getSessionShotStatus(sessionId: string): Promise<Map<string, 'pending' | 'uploaded'>> {
+  const shots = (await getAll<ShotRecord>('shots')).filter(s => s.sessionId === sessionId);
+  return new Map(shots.map(s => [s.id, s.status]));
+}
+
+export async function getPendingShotCount(): Promise<number> {
+  return (await getAll<ShotRecord>('shots')).filter(s => s.status === 'pending' && !s.removed).length;
+}
+
+/**
+ * Wait until a session's photos have all uploaded and its closed groups have
+ * become products (or until timeout). Photos stay safe on the device either way.
+ */
+export async function waitForCaptureSession(
+  sessionId: string,
+  timeoutMs = 120000
+): Promise<{ uploaded: number; pending: number; products: number }> {
+  const start = Date.now();
+  // eslint-disable-next-line no-constant-condition
+  while (true) {
+    const shots = (await getAll<ShotRecord>('shots')).filter(s => s.sessionId === sessionId && !s.removed);
+    const groups = (await getAll<GroupRecord>('groups')).filter(g => g.sessionId === sessionId);
+    const pending = shots.filter(s => s.status === 'pending').length;
+    const unfinishedGroups = groups.filter(g => g.closed && !g.productId).length;
+    const products = groups.filter(g => g.productId && g.productId !== 'none').length;
+    const uploaded = shots.length - pending;
+    if ((pending === 0 && unfinishedGroups === 0) || Date.now() - start > timeoutMs) {
+      return { uploaded, pending, products };
+    }
+    kickCaptureQueue();
+    await new Promise(r => setTimeout(r, 700));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Background worker
+// ---------------------------------------------------------------------------
+let running = false;
+let rerun = false;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function kickCaptureQueue(): void {
+  if (running) {
+    rerun = true;
+    return;
+  }
+  running = true;
+  const work = async () => {
+    try {
+      do {
+        rerun = false;
+        await processOnce();
+      } while (rerun);
+    } catch (err) {
+      console.error('[capture-queue] worker error', err);
+    } finally {
+      running = false;
+    }
+  };
+  // Only one tab works the queue at a time (avoids duplicate uploads)
+  const locks = (navigator as any).locks;
+  if (locks?.request) {
+    locks.request('kalamazoo-capture-queue', { ifAvailable: true }, async (lock: unknown) => {
+      if (!lock) {
+        running = false;
+        return;
+      }
+      await work();
+    });
+  } else {
+    void work();
+  }
+}
+
+function scheduleRetry(ms: number) {
+  if (retryTimer) return;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    kickCaptureQueue();
+  }, ms);
+}
+
+async function currentUserId(): Promise<string | null> {
+  const { data } = await supabase.auth.getSession();
+  return data.session?.user?.id ?? null;
+}
+
+async function processOnce(): Promise<void> {
+  const userId = await currentUserId();
+  if (!userId) {
+    scheduleRetry(5000); // signed out / session loading: try again shortly
+    return;
+  }
+
+  const changedBatches = new Set<string>();
+  let productsCreated = 0;
+
+  // 1. Upload pending photos, oldest first
+  const shots = (await getAll<ShotRecord>('shots')).sort((a, b) => a.createdAt - b.createdAt);
+  for (const shot of shots) {
+    if (shot.status !== 'pending') continue;
+    if (shot.removed) {
+      await del('shots', shot.id); // never uploaded, just forget it
+      continue;
+    }
+    if (!navigator.onLine) {
+      break; // the 'online' listener restarts us
+    }
+    try {
+      const done = await uploadShot(shot, userId);
+      changedBatches.add(shot.batchId);
+      // The user may have deleted it while it was uploading
+      const latest = await get<ShotRecord>('shots', shot.id);
+      if (latest?.removed) {
+        await softDeleteImage(done.imageId);
+        await del('shots', shot.id);
+      } else {
+        await put('shots', { ...(latest || shot), status: 'uploaded', blob: undefined, imageId: done.imageId, url: done.url });
+      }
+    } catch (err) {
+      console.error('[capture-queue] upload failed, will retry', err);
+      const attempts = (shot.attempts || 0) + 1;
+      await put('shots', { ...shot, attempts });
+      scheduleRetry(Math.min(30000, 1000 * 2 ** Math.min(attempts, 5)));
+    }
+  }
+
+  // 2. Deletions of photos that had already uploaded
+  for (const shot of await getAll<ShotRecord>('shots')) {
+    if (shot.removed && shot.status === 'uploaded') {
+      try {
+        if (shot.imageId) await softDeleteImage(shot.imageId);
+        await del('shots', shot.id);
+        changedBatches.add(shot.batchId);
+      } catch (err) {
+        console.error('[capture-queue] delete failed, will retry', err);
+        scheduleRetry(5000);
+      }
+    }
+  }
+
+  // 3. Closed groups whose photos are all uploaded become products
+  const allShots = await getAll<ShotRecord>('shots');
+  for (const group of await getAll<GroupRecord>('groups')) {
+    if (!group.closed || group.productId) continue;
+    const groupShots = allShots
+      .filter(s => s.sessionId === group.sessionId && s.groupIndex === group.groupIndex && !s.removed)
+      .sort((a, b) => a.createdAt - b.createdAt);
+    if (groupShots.some(s => s.status !== 'uploaded')) continue; // still uploading
+    if (groupShots.length === 0) {
+      await put('groups', { ...group, productId: 'none' });
+      continue;
+    }
+    try {
+      const productId = await createProductForShots(group.batchId, userId, groupShots.map(s => s.imageId!).filter(Boolean));
+      await put('groups', { ...group, productId });
+      productsCreated++;
+      changedBatches.add(group.batchId);
+    } catch (err) {
+      console.error('[capture-queue] creating product failed, will retry', err);
+      scheduleRetry(5000);
+    }
+  }
+
+  // 4. Tidy finished sessions off the device (their photos are safe online)
+  await cleanup();
+
+  const pending = await getPendingShotCount();
+  if (changedBatches.size > 0 || productsCreated > 0) {
+    emit({ pending, batchIds: [...changedBatches], productsCreated });
+  } else {
+    emit({ pending, batchIds: [], productsCreated: 0 });
+  }
+}
+
+function extFor(mime: string): string {
+  if (mime.includes('png')) return 'png';
+  if (mime.includes('webp')) return 'webp';
+  if (mime.includes('heic')) return 'heic';
+  if (mime.includes('heif')) return 'heif';
+  return 'jpg';
+}
+
+async function uploadShot(shot: ShotRecord, userId: string): Promise<{ imageId: string; url: string }> {
+  if (!shot.blob) throw new Error('Photo data missing on device');
+  // Deterministic path: retrying after a crash overwrites the same file
+  const path = `${userId}/${shot.batchId}/cam-${shot.id}.${extFor(shot.mime)}`;
+  const { error: upErr } = await supabase.storage
+    .from(BUCKET)
+    .upload(path, shot.blob, { contentType: shot.mime, upsert: true });
+  if (upErr) throw upErr;
+
+  const url = supabase.storage.from(BUCKET).getPublicUrl(path).data.publicUrl;
+
+  // Don't create a second row if a previous attempt already did
+  const { data: existing, error: selErr } = await supabase
+    .from('images')
+    .select('id')
+    .eq('url', url)
+    .limit(1);
+  if (selErr) throw selErr;
+  if (existing && existing.length > 0) {
+    return { imageId: existing[0].id, url };
+  }
+
+  const { data: inserted, error: insErr } = await supabase
+    .from('images')
+    .insert({
+      product_id: null,
+      batch_id: shot.batchId,
+      url,
+      position: 0,
+      include_in_shopify: true,
+      user_id: userId,
+    })
+    .select('id')
+    .single();
+  if (insErr || !inserted) throw insErr || new Error('Image row not created');
+  return { imageId: inserted.id, url };
+}
+
+async function softDeleteImage(imageId: string): Promise<void> {
+  const { error } = await supabase
+    .from('images')
+    .update({ deleted_at: new Date().toISOString() })
+    .eq('id', imageId);
+  if (error) throw error;
+}
+
+async function createProductForShots(batchId: string, userId: string, imageIds: string[]): Promise<string> {
+  const { data: product, error } = await supabase
+    .from('products')
+    .insert({ batch_id: batchId, sku: null, status: 'new', currency: 'GBP', user_id: userId })
+    .select('id')
+    .single();
+  if (error || !product) throw error || new Error('Product not created');
+
+  let linked = 0;
+  for (let i = 0; i < imageIds.length; i++) {
+    const { error: linkErr } = await supabase
+      .from('images')
+      .update({ product_id: product.id, position: i })
+      .eq('id', imageIds[i]);
+    if (!linkErr) linked++;
+  }
+  if (linked === 0) {
+    // Don't leave an empty product behind; the retry will try again
+    await supabase.from('products').delete().eq('id', product.id);
+    throw new Error('Could not attach photos to the new product');
+  }
+  return product.id;
+}
+
+async function cleanup(): Promise<void> {
+  const sessions = await getAll<SessionRecord>('sessions');
+  const shots = await getAll<ShotRecord>('shots');
+  const groups = await getAll<GroupRecord>('groups');
+  for (const s of sessions) {
+    const sShots = shots.filter(x => x.sessionId === s.sessionId);
+    const sGroups = groups.filter(g => g.sessionId === s.sessionId);
+    const allUploaded = sShots.every(x => x.status === 'uploaded' && !x.removed);
+    const groupsDone = sGroups.every(g => !g.closed || !!g.productId);
+    const finished = s.ended || Date.now() - s.startedAt > STALE_SESSION_MS;
+    if (allUploaded && groupsDone && finished) {
+      for (const x of sShots) await del('shots', x.id);
+      for (const g of sGroups) await del('groups', g.key);
+      await del('sessions', s.sessionId);
+    }
+  }
+}
+
+// Resume automatically when the connection comes back
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => kickCaptureQueue());
+}
