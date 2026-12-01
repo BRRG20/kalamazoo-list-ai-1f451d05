@@ -13,6 +13,7 @@
  * unassigned photos in the batch, ready for grouping.
  */
 import { supabase } from '@/integrations/supabase/client';
+import { measurementDescriptionUpdates } from '@/lib/measurements';
 
 const DB_NAME = 'kalamazoo-capture';
 const DB_VERSION = 1;
@@ -332,7 +333,7 @@ export async function setGroupMeasurements(
 
 async function writeMeasurementsToProduct(productId: string, m: Measurements): Promise<void> {
   const { data: current, error: readErr } = await withTimeout(
-    supabase.from('products').select('raw_input_text').eq('id', productId).single(),
+    supabase.from('products').select('raw_input_text, pit_to_pit, description, description_style_a, description_style_b').eq('id', productId).single(),
     30000,
     'Reading product notes'
   );
@@ -346,6 +347,13 @@ async function writeMeasurementsToProduct(productId: string, m: Measurements): P
   const raw = [...kept, ...lines].join('\n').trim();
   const update: Record<string, string> = { raw_input_text: raw };
   if ((m.pitToPit || '').trim()) update.pit_to_pit = withUnit(m.pitToPit!);
+  // Also put them straight into any existing description
+  const descUpdates = measurementDescriptionUpdates({
+    ...(current || {}),
+    raw_input_text: raw,
+    pit_to_pit: update.pit_to_pit ?? (current?.pit_to_pit as string | null),
+  });
+  if (descUpdates) Object.assign(update, descUpdates);
   const { error } = await withTimeout(
     supabase.from('products').update(update).eq('id', productId),
     30000,

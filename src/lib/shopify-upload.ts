@@ -11,6 +11,7 @@
 import { supabase } from '@/integrations/supabase/client';
 import { generateAutoTitle, getDefaultPrice } from '@/hooks/use-database';
 import type { Product } from '@/types';
+import { applyMeasurementsToDescription, readMeasurements } from '@/lib/measurements';
 
 // A product with ~10 photos takes ~15-20s; 3 per call stays well under the time limit
 const PRODUCTS_PER_REQUEST = 3;
@@ -80,7 +81,11 @@ export function buildShopifyProductPayload(p: Product) {
   return {
     id: p.id,
     title,
-    description: p.description_style_a || p.description || '',
+    // Measurements always included, even if typed after the description was generated
+    description: applyMeasurementsToDescription(
+      p.description_style_a || p.description || '',
+      readMeasurements(p.raw_input_text, p.pit_to_pit)
+    ),
     price,
     currency: p.currency,
     sku: p.sku,
