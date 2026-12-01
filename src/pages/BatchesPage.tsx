@@ -1280,11 +1280,17 @@ const handleSelectBatch = useCallback((id: string) => {
       // Refresh images
       const images = await fetchImagesForProduct(editingProductId);
       setEditingProductImages(images);
-      toast.success('Image updated');
+      if (updates.url !== undefined) {
+        // Photo was edited (crop, remove BG, ghost, undo): update the batch
+        // cards too, not just the editor. The edit tool shows its own message.
+        forceRefreshImages();
+      } else {
+        toast.success('Image updated');
+      }
     } else {
       toast.error('Failed to update image');
     }
-  }, [editingProductId, updateImage, fetchImagesForProduct]);
+  }, [editingProductId, updateImage, fetchImagesForProduct, forceRefreshImages]);
 
   const handleReorderImages = useCallback(async (imageId: string, newPosition: number) => {
     if (!editingProductId) return;
