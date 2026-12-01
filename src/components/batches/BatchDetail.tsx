@@ -46,6 +46,7 @@ import {
   BadgeCheck
 } from 'lucide-react';
 import { polishMany, restoreImageRow } from '@/lib/polish-image';
+import { PolishLevelPopover } from '@/components/image-edit/PolishLevelPopover';
 import { CropDialog, type CropTarget } from '@/components/image-edit/CropDialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -359,7 +360,7 @@ export function BatchDetail({
     });
   }, []);
 
-  const handleBulkPolish = useCallback(async () => {
+  const handleBulkPolish = useCallback(async (level: number) => {
     const items: { id: string; url: string }[] = [];
     for (const pid of selectedProductIds) {
       for (const img of productImages[pid] || []) items.push({ id: img.id, url: img.url });
@@ -372,7 +373,7 @@ export function BatchDetail({
     const { changed, failed } = await polishMany(items, batch.id, (done, total, item) => {
       setPolishProgress({ done, total });
       if (item) setImageUrlLocally(item.id, item.newUrl);
-    });
+    }, level);
     setPolishProgress(null);
     setPolishUndo(changed);
     if (changed.length > 0) {
@@ -2147,13 +2148,17 @@ export function BatchDetail({
                     </Button>
 
                     {/* Polish: brighter, cleaner background, more vibrant (no AI) */}
+                    <PolishLevelPopover
+                      applyLabel={`Polish all photos of ${selectedProductIds.size} product${selectedProductIds.size !== 1 ? 's' : ''}`}
+                      onApply={level => { void handleBulkPolish(level); }}
+                      disabled={!!polishProgress || isRemovingBg || isGhostProcessing}
+                    >
                     <Button
                       variant="outline"
                       size="sm"
                       type="button"
                       disabled={!!polishProgress || isRemovingBg || isGhostProcessing}
-                      onClick={handleBulkPolish}
-                      title="Brighter, cleaner background, more vibrant. No AI, texture kept."
+                      title="Brighten dark photos and backgrounds. No AI, texture kept."
                       className="text-amber-600 hover:text-amber-700 hover:bg-amber-50"
                     >
                       {polishProgress ? (
@@ -2168,6 +2173,7 @@ export function BatchDetail({
                         </>
                       )}
                     </Button>
+                    </PolishLevelPopover>
                     {polishUndo.length > 0 && !polishProgress && (
                       <Button
                         variant="outline"
