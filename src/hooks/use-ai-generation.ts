@@ -418,7 +418,16 @@ export function useAIGeneration({
       }
       
       
-      const saveResult = await writeProduct(productId, updates);
+      let saveResult = await writeProduct(productId, updates);
+      if (saveResult === false) {
+        // One retry before reporting it, so a hiccup doesn't lose the generation
+        await new Promise(r => setTimeout(r, 1500));
+        saveResult = await writeProduct(productId, updates);
+      }
+      if (saveResult === false) {
+        console.error(`[AI] Generated but could not save ${sku}`);
+        return { productId, success: false, error: 'Generated, but saving failed. Please try again.' };
+      }
 
       // Mark as AI generated in ref only (no state update)
       aiGeneratedProductsRef.current.add(productId);
