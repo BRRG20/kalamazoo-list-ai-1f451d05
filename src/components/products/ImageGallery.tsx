@@ -776,12 +776,13 @@ export function ImageGallery({
               </div>
 
               {/* Controls */}
-              <div className="flex-1 flex flex-col justify-between min-w-0">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-medium text-foreground">
+              <div className="flex-1 flex flex-col justify-between min-w-0 gap-1">
+                <div className="flex flex-col gap-1 min-w-0">
+                  <span className="text-sm font-medium text-foreground whitespace-nowrap">
                     Image {image.position}
                   </span>
-                  <div className="flex gap-1 flex-shrink-0">
+                  {/* Actions on their own row; wrap instead of running off the panel */}
+                  <div className="flex flex-wrap items-center gap-0.5 min-w-0">
                     {/* Regenerate button for AI model images */}
                     {(image as any).source === 'model_tryon' && (
                       <Tooltip>

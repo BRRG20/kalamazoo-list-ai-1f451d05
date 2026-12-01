@@ -1098,7 +1098,7 @@ export function ProductDetailPanel({
         {/* Content */}
         <div className="flex-1 flex flex-col md:flex-row md:overflow-hidden">
           {/* Left: Images */}
-          <div className="md:h-auto md:w-1/3 border-b md:border-b-0 md:border-r border-border p-2 md:p-4 md:overflow-y-auto scrollbar-thin flex-shrink-0">
+          <div className="md:h-auto md:w-[40%] md:min-w-[340px] min-w-0 border-b md:border-b-0 md:border-r border-border p-2 md:p-4 md:overflow-y-auto md:overflow-x-hidden scrollbar-thin flex-shrink-0">
             {/* Remove All Backgrounds button */}
             {images.length > 0 && (
               <div className="mb-3 space-y-2">
