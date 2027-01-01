@@ -11,6 +11,8 @@ mock.module('@/integrations/supabase/client', () => ({ supabase: {
 } }));
 const cutout = mock(async (_photo: Blob, _shadow?: string) => new Blob(['white'], { type: 'image/jpeg' }));
 mock.module('@/lib/white-background', () => ({ opaqueWhitePng: async (blob: Blob) => blob, whiteBackgroundPhoto: cutout }));
+const hanger = mock(async (_photo: Blob, _steps?: unknown) => new Blob(['no hanger'], { type: 'image/jpeg' }));
+mock.module('@/lib/hanger-patch', () => ({ FILL_ATTEMPTS: 4, removeHangerOnly: hanger }));
 mock.module('@/lib/storage-url', () => ({ resolveImageUrl: async (url: string) => url }));
 const photo = () => mock(async () => new Response(new Blob(['photo'], { type: 'image/jpeg' }))) as unknown as typeof fetch;
 mock.module('@/lib/upright-photo', () => ({ uprightPhotoDataUrl: async () => 'data:image/jpeg;base64,YQ==' }));
@@ -84,6 +86,18 @@ describe('background-removal completion reporting', () => {
     expect(save).toHaveBeenCalledTimes(1);
     expect(failure).not.toHaveBeenCalled();
     expect(success).toHaveBeenCalledWith('White backgrounds saved for 1 of 2 photos', { description: 'Photos 1 in this selection have no plain light background showing, so nothing needed whitening.', duration: 20000 });
+  });
+  test('hanger removal: a photo with no hanger is reported as needing nothing, and a photo still refused after every try is named', async () => {
+    globalThis.fetch = photo();
+    hanger.mockImplementationOnce(async () => { throw Object.assign(new Error('no hanger'), { name: 'NoHangerError' }); });
+    const save = mock(async () => {});
+    await useBackgroundRemoval().applyGhostMannequinBulk(['a', 'b'], 'batch', save);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(failure).not.toHaveBeenCalled();
+    expect(success).toHaveBeenCalledWith('Hanger removed from 1 of 2 photos', { description: 'Photos 1 in this selection show no hanger, so nothing needed removing.', duration: 20000 });
+    hanger.mockImplementationOnce(async () => { throw new Error('did not line up'); });
+    await useBackgroundRemoval().applyGhostMannequinBulk(['a', 'b'], 'batch', save);
+    expect(failure).toHaveBeenCalledWith('Hanger removed from 1 of 2 photos', { description: 'Not completed after 4 tries: photos 1 in this selection. Their originals were kept.', duration: 20000 });
   });
   test('any number of selected photos is attempted, and the chosen shadow is applied', async () => {
     globalThis.fetch = photo();

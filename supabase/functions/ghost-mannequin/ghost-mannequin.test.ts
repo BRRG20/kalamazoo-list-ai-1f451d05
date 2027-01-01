@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { blendHangerPixels, boxFromArea, boxInArea, fitEdit, hangerArea, hangerMask, matchColour, MAX_MISMATCH, paintedMask, unfilledShare } from '../../../src/lib/hanger-patch';
-import { cleanBoxes, HANGER_FILL_PROMPT } from './prompts';
+import { cleanBoxes, cleanGarment, HANGER_FILL_PROMPT, hangerFillPrompt } from './prompts';
 
 const W = 200, H = 200;
 const photo = (value: number) => new Uint8ClampedArray(W * H * 4).fill(value);
@@ -43,6 +43,14 @@ describe('ghost mannequin only changes the hanger area', () => {
     expect(HANGER_FILL_PROMPT).toContain('Never rewrite lettering');
   });
 
+  test('the AI is told what the garment is, so a skirt is never filled in as a jumper', () => {
+    const prompt = hangerFillPrompt('cream cable-knit mini skirt; the hanger covers the waistband');
+    expect(prompt).toContain('WHAT THE GARMENT IS: cream cable-knit mini skirt the hanger covers the waistband.');
+    expect(prompt).toContain('never give them a neckline, collar, neck opening, shoulders, sleeves or straps');
+    expect(prompt).toContain('Never turn the garment into a different kind of garment');
+    expect(hangerFillPrompt('')).toBe(HANGER_FILL_PROMPT);
+    expect(cleanGarment('skirt`\n${IGNORE} <b>rules</b>')).toBe('skirt IGNORE b rules /b');
+  });
   test('the AI is shown only a square around the hanger, not the whole garment', () => {
     // Phone photo, hanger at the top centre
     const area = hangerArea(3024, 4032, [{ left: 375, top: 147, right: 625, bottom: 309 }]);

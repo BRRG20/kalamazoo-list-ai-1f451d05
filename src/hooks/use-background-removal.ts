@@ -2,7 +2,7 @@ import { useState, useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import { opaqueWhitePng, whiteBackgroundPhoto } from '@/lib/white-background';
-import { removeHangerOnly } from '@/lib/hanger-patch';
+import { FILL_ATTEMPTS, removeHangerOnly } from '@/lib/hanger-patch';
 import { resolveImageUrl } from '@/lib/storage-url';
 
 /** Hanger removal is mostly waiting on the AI, so a few photos are worked on at once. */
@@ -99,7 +99,7 @@ export function useBackgroundRemoval() {
   const hangerRemovedPhoto = async (imageUrl: string, accessToken: string): Promise<Blob> => {
     const originalRes = await fetch(await resolveImageUrl(imageUrl));
     if (!originalRes.ok) throw new Error(`Could not open the original photo (${originalRes.status})`);
-    const ask = async (body: Record<string, string>) => {
+    const ask = async (body: Record<string, string | undefined>) => {
       const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/ghost-mannequin`, {
         method: 'POST',
         headers: {
@@ -116,10 +116,10 @@ export function useBackgroundRemoval() {
     return removeHangerOnly(await originalRes.blob(), {
       locate: async photo => {
         const data = await ask({ step: 'locate', imageUrl: photo });
-        return { hanger: data.hangerBoxes ?? [], protect: data.protectBoxes ?? [] };
+        return { hanger: data.hangerBoxes ?? [], protect: data.protectBoxes ?? [], garment: data.garment };
       },
-      erase: async (area, aspectRatio) => {
-        const data = await ask({ step: 'erase', imageUrl: area, aspectRatio });
+      erase: async (area, aspectRatio, garment) => {
+        const data = await ask({ step: 'erase', imageUrl: area, aspectRatio, garment });
         if (!data.processedImageUrl) throw new Error('No processed image returned');
         return (await fetch(data.processedImageUrl)).blob();
       },
@@ -244,6 +244,7 @@ export function useBackgroundRemoval() {
 
       const results = new Map<string, string>();
       const failedImages: number[] = [];
+      const noHanger: number[] = [];
       processedImagesRef.current.clear();
 
       try {
@@ -273,7 +274,9 @@ export function useBackgroundRemoval() {
               results.set(url, newUrl);
             } catch (err) {
               console.error(`Failed to process ${url}:`, err);
-              failedImages.push(i + 1);
+              // A photo with no hanger needs nothing done: that is not a failure
+              if (err instanceof Error && err.name === 'NoHangerError') noHanger.push(i + 1);
+              else failedImages.push(i + 1);
             }
             finished++;
             setProgress({ current: finished, total: imageUrls.length, status: 'processing' });
@@ -288,8 +291,13 @@ export function useBackgroundRemoval() {
         });
 
         const message = `Hanger removed from ${results.size} of ${imageUrls.length} photos`;
+        const without = noHanger.length
+          ? `Photos ${noHanger.sort((a, b) => a - b).join(', ')} in this selection show no hanger, so nothing needed removing.`
+          : '';
         if (failedImages.length) {
-          toast.error(message, { description: `Not completed: photos ${failedImages.sort((a, b) => a - b).join(', ')} in this selection. Their originals were kept (no hanger found, or the edit did not line up).` });
+          toast.error(message, { description: `Not completed after ${FILL_ATTEMPTS} tries: photos ${failedImages.sort((a, b) => a - b).join(', ')} in this selection. Their originals were kept.${without ? ` ${without}` : ''}`, duration: 20000 });
+        } else if (without) {
+          toast.success(message, { description: without, duration: 20000 });
         } else {
           toast.success(message);
         }

@@ -297,9 +297,20 @@ async function editAreaOnly(source: Source, edit: AreaEdit): Promise<ImageData> 
 
 export interface HangerSteps {
   /** Where the hanger is, and which labels/logos must stay original (boxes on the picture it is given). */
-  locate(photoDataUrl: string): Promise<{ hanger: GridBox[]; protect: GridBox[] }>;
+  locate(photoDataUrl: string): Promise<{ hanger: GridBox[]; protect: GridBox[]; garment?: string }>;
   /** The given area, which has the hanger blanked out, with those gaps filled in. */
-  erase(areaDataUrl: string, aspectRatio: AspectRatio): Promise<Blob>;
+  erase(areaDataUrl: string, aspectRatio: AspectRatio, garment?: string): Promise<Blob>;
+}
+
+/** How many times a fill is asked for before a photo is given up on. */
+export const FILL_ATTEMPTS = 4;
+
+/** Thrown when a photo shows no hanger: there is nothing to remove, which is not a failure. */
+export class NoHangerError extends Error {
+  constructor() {
+    super('No hanger was found in this photo, so there was nothing to remove.');
+    this.name = 'NoHangerError';
+  }
 }
 
 const boxesSize = (boxes: GridBox[]) => boxes.reduce((sum, b) => sum + (b.right - b.left) * (b.bottom - b.top), 0);
@@ -325,8 +336,11 @@ export async function removeHangerOnly(originalBlob: Blob, steps: HangerSteps): 
       return view.toDataURL('image/jpeg', 0.92);
     };
 
-    const found = await steps.locate(look({ x: 0, y: 0, width, height }, 1536));
-    if (found.hanger.length === 0) throw new Error('No hanger was found in this photo, so it was left unchanged.');
+    let found = await steps.locate(look({ x: 0, y: 0, width, height }, 1536));
+    // Look twice before deciding a photo has no hanger
+    if (found.hanger.length === 0) found = await steps.locate(look({ x: 0, y: 0, width, height }, 1536));
+    if (found.hanger.length === 0) throw new NoHangerError();
+    const garment = found.garment;
 
     const fillHanger = async (source: Source, hanger: GridBox[], protect: GridBox[]) => {
       const area = hangerArea(width, height, hanger);
@@ -352,13 +366,22 @@ export async function removeHangerOnly(originalBlob: Blob, steps: HangerSteps): 
               bw / w * area.width, bh / h * area.height, x, y, bw, bh);
           }
         },
-        fill: (areaDataUrl, aspectRatio) => steps.erase(areaDataUrl, aspectRatio),
+        // The whole-photo look says what the item is, so a skirt's waistband is not filled in as a neckline
+        fill: (areaDataUrl, aspectRatio) => steps.erase(areaDataUrl, aspectRatio, garment),
       };
-      // The AI sometimes hands a blank back unfilled: ask once more before giving up
-      const patch = await editAreaOnly(source, edit).catch(error => {
-        if (error instanceof Error && error.message === UNFILLED) return editAreaOnly(source, edit);
-        throw error;
-      });
+      // The AI sometimes hands back a fill that is blank or does not line up: never paste
+      // that in, but keep asking for a usable one rather than giving the photo up
+      let patch: ImageData | undefined;
+      let refused: unknown;
+      for (let attempt = 0; attempt < FILL_ATTEMPTS && !patch; attempt++) {
+        try {
+          patch = await editAreaOnly(source, edit);
+        } catch (error) {
+          if (!(error instanceof Error) || (error.message !== UNFILLED && error.message !== MISALIGNED)) throw error;
+          refused = error;
+        }
+      }
+      if (!patch) throw refused;
       resultContext.putImageData(patch, area.x, area.y);
       return area;
     };

@@ -15,6 +15,8 @@ const requestSchema = z.discriminatedUnion('step', [
     step: z.literal('erase'),
     imageUrl: photo,
     aspectRatio: z.enum(['1:1', '3:4', '4:3', '2:3', '3:2', '4:5', '5:4', '9:16', '16:9']),
+    // What the item is (from the locate step), so the fill is that garment and not a guess
+    garment: z.string().max(300).optional(),
   }),
 ]);
 
@@ -41,13 +43,13 @@ serve(async (req) => {
     }
 
     if (parsed.data.step === 'erase') {
-      const processedImageUrl = await fillHangerGaps(parsed.data.imageUrl, parsed.data.aspectRatio);
+      const processedImageUrl = await fillHangerGaps(parsed.data.imageUrl, parsed.data.aspectRatio, parsed.data.garment);
       return json({ processedImageUrl, success: true });
     }
 
     const location = await locateHanger(parsed.data.imageUrl);
     // An empty list is an answer too (the app says "no hanger found", and uses it to confirm the hanger is gone)
-    return json({ hangerBoxes: location.hanger, protectBoxes: location.protect, success: true });
+    return json({ hangerBoxes: location.hanger, protectBoxes: location.protect, garment: location.garment, success: true });
   } catch (error) {
     console.error('Error in ghost-mannequin function:', error);
 

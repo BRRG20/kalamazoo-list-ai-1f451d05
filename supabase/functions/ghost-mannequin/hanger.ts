@@ -1,16 +1,16 @@
 import { generateChatCompletion, streamResponse } from "npm:@lovable.dev/ai-gateway@0.4.1";
 import type {} from "../_shared/ai-gateway/models.d.ts";
-import { cleanBoxes, GridBox, HANGER_FILL_PROMPT, HANGER_LOCATE_PROMPT, HANGER_LOCATE_SCHEMA } from "./prompts.ts";
+import { cleanBoxes, cleanGarment, GridBox, hangerFillPrompt, HANGER_LOCATE_PROMPT, HANGER_LOCATE_SCHEMA } from "./prompts.ts";
 
 /** Ask the image model to fill the blanked-out hanger gaps. */
-export async function fillHangerGaps(imageUrl: string, aspectRatio: string): Promise<string> {
+export async function fillHangerGaps(imageUrl: string, aspectRatio: string, garment?: string): Promise<string> {
   const data = await generateChatCompletion({
     // Same model the gateway resolved the retired preview alias to.
     model: 'google/gemini-2.5-flash-image',
     messages: [{
       role: 'user',
       content: [
-        { type: 'text', text: HANGER_FILL_PROMPT },
+        { type: 'text', text: hangerFillPrompt(garment) },
         { type: 'image_url', image_url: { url: imageUrl } },
       ],
     }],
@@ -26,7 +26,7 @@ export async function fillHangerGaps(imageUrl: string, aspectRatio: string): Pro
 }
 
 /** Find where the hanger is, and which labels/logos must never be touched. */
-export async function locateHanger(imageUrl: string): Promise<{ hanger: GridBox[]; protect: GridBox[] }> {
+export async function locateHanger(imageUrl: string): Promise<{ hanger: GridBox[]; protect: GridBox[]; garment: string }> {
   const stream = await streamResponse({
     model: 'openai/gpt-6-astra',
     // Measuring boxes needs no long thinking: this halves the wait with the same boxes
@@ -48,5 +48,5 @@ export async function locateHanger(imageUrl: string): Promise<{ hanger: GridBox[
   }
   if (!completed) throw new Error('The hanger could not be located. Your original photo is unchanged.');
   const parsed = JSON.parse(text);
-  return { hanger: cleanBoxes(parsed.hanger), protect: cleanBoxes(parsed.protect) };
+  return { hanger: cleanBoxes(parsed.hanger), protect: cleanBoxes(parsed.protect), garment: cleanGarment(parsed.garment) };
 }

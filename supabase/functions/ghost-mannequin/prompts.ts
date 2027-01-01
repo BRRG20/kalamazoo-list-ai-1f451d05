@@ -16,11 +16,33 @@ EVERYTHING ELSE MUST STAY IDENTICAL:
 
 Return the photo at the same framing with only the magenta blocks filled and no magenta left.`;
 
+/** Letters, digits and plain punctuation only, so a description can never carry instructions of its own. */
+export function cleanGarment(value: unknown): string {
+  return typeof value === 'string' ? value.replace(/[^\p{L}\p{N} ,.'&/-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+}
+
+/**
+ * The fill prompt, told what the garment is. Without this the AI guesses, and
+ * it filled a skirt's hidden waistband with a jumper's neckline.
+ */
+export function hangerFillPrompt(garment?: string): string {
+  const described = cleanGarment(garment);
+  if (!described) return HANGER_FILL_PROMPT;
+  return `${HANGER_FILL_PROMPT}
+
+WHAT THE GARMENT IS: ${described}.
+- The filled part must be the hidden part of THIS garment and nothing else. Keep its outline the size it is: the fill must not make the garment wider or taller than the fabric next to the blocks.
+- A skirt, trousers or shorts end at the top in a straight waistband across the full width: never give them a neckline, collar, neck opening, shoulders, sleeves or straps.
+- Never turn the garment into a different kind of garment.`;
+}
+
 export const HANGER_LOCATE_PROMPT = `You are measuring a clothing product photo. Coordinates are integers on a 0-1000 grid: left/right run across the full image width, top/bottom down the full image height.
 
 "hanger": one tight box around each VISIBLE part of the clothes hanger (for example the hook above the collar, the part showing inside the neck opening, an arm sticking out of a sleeve or shoulder). Do not include parts hidden under fabric. Use several small boxes rather than one big box that would cover a lot of garment. If no hanger is visible, return an empty list.
 
-"protect": one tight box around every label, neck tag, care tag, printed or embroidered text, logo and graphic on the garment. If there are none, return an empty list.`;
+"protect": one tight box around every label, neck tag, care tag, printed or embroidered text, logo and graphic on the garment. If there are none, return an empty list.
+
+"garment": a short plain description of the item, under 25 words: its kind (for example skirt, trousers, jumper, T-shirt, dress), colour, fabric or pattern, and which part of it the hanger covers (for example "the waistband" or "the inside of the neck opening").`;
 
 const boxList = {
   type: 'array',
@@ -37,8 +59,8 @@ const boxList = {
 
 export const HANGER_LOCATE_SCHEMA = {
   type: 'object',
-  properties: { hanger: boxList, protect: boxList },
-  required: ['hanger', 'protect'],
+  properties: { hanger: boxList, protect: boxList, garment: { type: 'string' } },
+  required: ['hanger', 'protect', 'garment'],
   additionalProperties: false,
 } as const;
 
