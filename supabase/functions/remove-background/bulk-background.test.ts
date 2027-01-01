@@ -75,15 +75,15 @@ describe('background-removal completion reporting', () => {
     expect(success).not.toHaveBeenCalled();
     expect(failure).toHaveBeenCalledWith('White backgrounds saved for 4 of 5 photos', { description: 'Not completed: photos 4 in this selection. Their originals were kept. Save denied', duration: 20000 });
   });
-  test('a refused cut-out (close-up, nothing found) is not uploaded, saved, or counted', async () => {
+  test('a close-up with no background is not re-saved, and is reported as needing nothing, not as a failure', async () => {
     globalThis.fetch = photo();
-    cutout.mockImplementationOnce(async () => { throw new Error('This photo looks like a close-up'); });
+    cutout.mockImplementationOnce(async () => { throw Object.assign(new Error('nothing to whiten'), { name: 'NoBackgroundError' }); });
     const save = mock(async () => {});
     const results = await useBackgroundRemoval().removeBackgroundBulk(['a', 'b'], 'batch', save);
     expect(results.has('a')).toBe(false);
     expect(save).toHaveBeenCalledTimes(1);
-    expect(success).not.toHaveBeenCalled();
-    expect(failure).toHaveBeenCalledWith('White backgrounds saved for 1 of 2 photos', { description: 'Not completed: photos 1 in this selection. Their originals were kept. This photo looks like a close-up', duration: 20000 });
+    expect(failure).not.toHaveBeenCalled();
+    expect(success).toHaveBeenCalledWith('White backgrounds saved for 1 of 2 photos', { description: 'Photos 1 in this selection have no plain light background showing, so nothing needed whitening.', duration: 20000 });
   });
   test('any number of selected photos is attempted, and the chosen shadow is applied', async () => {
     globalThis.fetch = photo();

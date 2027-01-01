@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { assertItemFound, assertPlainBackdrop, backdropStats, dropShadow, sharpEdges, type BackdropStats } from '../../../src/lib/cutout';
+import { assertItemFound, assertPlainBackdrop, backdropStats, carefulKeep, dropShadow, sharpEdges, type BackdropStats } from '../../../src/lib/cutout';
 
 /** A 64x64 photo: a dark item (columns and rows 20-43) on a light wall. */
 function photo(paint?: (x: number, y: number) => [number, number, number] | null) {
@@ -70,6 +70,32 @@ describe('cutting an item out of its own photo', () => {
     expect(backdropStats(lace.pixels, keep, 64, 64).detailed).toBeGreaterThan(0.2);
     const print = photo((x, y) => (x >= 20 && x < 44 && y >= 20 && y < 44) ? null : (x < 32 ? [235, 120, 110] : [250, 240, 235]));
     expect(backdropStats(print.pixels, keep, 64, 64).otherColour).toBeGreaterThan(0.3);
+  });
+
+  test('a black garment about to be wiped along with a white wall is measured as not plain, so it is not removed', () => {
+    const keep = new Float32Array(64 * 64);
+    for (let y = 20; y < 30; y++) for (let x = 20; x < 44; x++) keep[at(x, y)] = 1; // the model kept only the collar
+    const tee = photo((x, y) => (y >= 30 ? [20, 20, 22] : null));
+    const stats = backdropStats(tee.pixels, keep, 64, 64);
+    expect(stats.otherColour).toBeGreaterThan(0.3);
+    expect(() => assertPlainBackdrop(stats)).toThrow();
+    const careful = carefulKeep(tee.pixels, keep, 64, 64);
+    expect(careful[at(32, 50)]).toBe(1);
+    expect(careful[at(2, 2)]).toBe(0);
+  });
+  test('careful mode whitens plain wall joined to the edge and never the item, even where the model got the item wrong', () => {
+    const wall = photo();
+    const wrong = new Float32Array(64 * 64); // the model found nothing: it would wipe the whole photo
+    const keep = carefulKeep(wall.pixels, wrong, 64, 64);
+    expect(keep[at(2, 2)]).toBe(0);
+    expect(keep[at(60, 30)]).toBe(0);
+    expect(keep[at(32, 32)]).toBe(1);
+  });
+  test('careful mode finds nothing to whiten on a close-up: no plain backdrop at the edge, or a dark surround around a label', () => {
+    const busy = photo(x => (x % 4 < 2 ? [250, 250, 250] : [60, 60, 60]));
+    expect(() => carefulKeep(busy.pixels, new Float32Array(64 * 64), 64, 64)).toThrow('nothing to whiten');
+    const dark = photo((x, y) => (x >= 20 && x < 44 && y >= 20 && y < 44) ? [240, 240, 240] : [25, 25, 25]);
+    expect(() => carefulKeep(dark.pixels, new Float32Array(64 * 64), 64, 64)).toThrow('nothing to whiten');
   });
 
   test('a shadow is only added when asked for, below the item', () => {

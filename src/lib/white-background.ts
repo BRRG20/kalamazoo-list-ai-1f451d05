@@ -1,4 +1,4 @@
-import { assertItemFound, assertPlainBackdrop, backdropStats, dropShadow, MODEL_SIZE, modelInput, roughMask, sharpEdges, WORK_SIZE, type Shadow } from '@/lib/cutout';
+import { assertItemFound, assertPlainBackdrop, backdropStats, carefulKeep, dropShadow, MODEL_SIZE, modelInput, roughMask, sharpEdges, WORK_SIZE, type Shadow } from '@/lib/cutout';
 import { runCutoutModel } from '@/lib/cutout-model';
 
 /** Composite every pixel over white without changing opaque garment pixels. */
@@ -58,7 +58,8 @@ function opacityLayer(opacity: Float32Array, width: number, height: number): HTM
 /**
  * The seller's own photo, full size and upright, with everything around the
  * item turned pure white. The item's pixels are the original ones: nothing is
- * redrawn. Throws (so the original is kept) when no item is found.
+ * redrawn. A photo the full cut-out is unsafe on gets the careful mode instead
+ * of being skipped; NoBackgroundError means there was no background to whiten.
  */
 export async function whiteBackgroundPhoto(blob: Blob, shadow: Shadow = 'none'): Promise<Blob> {
   const image = await createImageBitmap(blob); // applies the phone's "turn me" note
@@ -99,11 +100,16 @@ export async function whiteBackgroundPhoto(blob: Blob, shadow: Shadow = 'none'):
     const mask = new Float32Array(width * height);
     for (let i = 0; i < mask.length; i++) mask[i] = scaledPixels[i * 4] / 255;
 
-    const keep = sharpEdges(workPixels, mask, width, height);
-    assertItemFound(keep);
+    let keep = sharpEdges(workPixels, mask, width, height);
     const stats = backdropStats(workPixels, keep, width, height);
+    try {
+      assertItemFound(keep);
+      assertPlainBackdrop(stats);
+    } catch {
+      // Never skip a photo: where the full cut-out is unsafe, whiten what is clearly backdrop
+      keep = carefulKeep(workPixels, keep, width, height);
+    }
     console.debug('White background check:', stats);
-    assertPlainBackdrop(stats);
 
     // Keep the original pixels where the item is, then put white (and any shadow) behind them
     full.context.globalCompositeOperation = 'destination-in';

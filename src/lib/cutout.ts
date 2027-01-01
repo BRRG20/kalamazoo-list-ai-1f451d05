@@ -186,9 +186,15 @@ export function backdropStats(pixels: Uint8ClampedArray, keep: Float32Array, wid
     greenBins[Math.round((g / sum) * (BINS - 1))]++;
   }
   const red = median(redBins, total), green = median(greenBins, total);
+  const shadeBins = new Uint32Array(BINS);
+  for (let i = 0; i < count; i++) if (keep[i] < 0.05) shadeBins[Math.round(Math.min(1, brightness[i]) * (BINS - 1))]++;
+  const shade = median(shadeBins, total);
   let otherColour = 0;
   for (let i = 0; i < count; i++) {
-    if (keep[i] >= 0.05 || brightness[i] <= 0.15) continue; // colour is unreliable in near-black
+    if (keep[i] >= 0.05) continue;
+    // Much darker or lighter than the backdrop: a black garment on a white wall must not count as wall
+    if (Math.abs(brightness[i] - shade) > 0.3) { otherColour++; continue; }
+    if (brightness[i] <= 0.15) continue; // hue is unreliable in near-black
     const sum = brightness[i] * 765;
     if (Math.max(Math.abs(pixels[i * 4] / sum - red), Math.abs(pixels[i * 4 + 1] / sum - green)) > 0.08) otherColour++;
   }
@@ -229,6 +235,97 @@ export function assertPlainBackdrop(stats: BackdropStats): void {
   }
   // Real photos measured 1 to 4; a cut through the middle of a garment measured 11
   if (stats.edgeWidth > 6) throw new Error(UNCLEAR_EDGE);
+}
+
+/** Thrown when a photo shows no background at all (a label or fabric close-up): there is nothing to whiten. */
+export class NoBackgroundError extends Error {
+  constructor() {
+    super('This photo has no plain light background showing, so there was nothing to whiten.');
+    this.name = 'NoBackgroundError';
+  }
+}
+
+/**
+ * Careful mode, for a photo the normal cut-out is unsafe on. Instead of
+ * trusting the model's outline, only whiten area that is all of: called
+ * background by the model, plain (no seams, lace or print), the colour of the
+ * backdrop at the photo's edge, and joined to that edge. Anything else keeps
+ * its original pixels, so the worst case is a patch of backdrop left as it was.
+ * The backdrop must be a light wall, so a dark garment that fills the edge of
+ * a close-up is never mistaken for it.
+ * Throws NoBackgroundError when nothing qualifies.
+ */
+export function carefulKeep(pixels: Uint8ClampedArray, keep: Float32Array, width: number, height: number): Float32Array {
+  const count = width * height;
+  const brightness = new Float32Array(count);
+  for (let i = 0; i < count; i++) brightness[i] = (pixels[i * 4] + pixels[i * 4 + 1] + pixels[i * 4 + 2]) / 765;
+  const smooth = boxMean(brightness, width, height, 1);
+  const flat = new Uint8Array(count);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      const dx = (smooth[i + (x < width - 1 ? 1 : 0)] - smooth[i - (x > 0 ? 1 : 0)]) / 2;
+      const dy = (smooth[i + (y < height - 1 ? width : 0)] - smooth[i - (y > 0 ? width : 0)]) / 2;
+      if (keep[i] < 0.5 && dx * dx + dy * dy <= 0.015 * 0.015) flat[i] = 1;
+    }
+  }
+  // Fabric has weave and folds, a wall does not: only count a pixel as plain when everything around it is flat too
+  const REACH = Math.max(2, Math.round(Math.max(width, height) / 250));
+  const calm = boxMean(flat, width, height, REACH);
+  const plain = new Uint8Array(count);
+  for (let i = 0; i < count; i++) if (flat[i] && calm[i] > 0.97) plain[i] = 1;
+  // The backdrop's colour, measured in a band along the photo's edge
+  const band = Math.max(2, Math.round(Math.min(width, height) * 0.03));
+  const bins = [new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)];
+  let inBand = 0, plainInBand = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (x >= band && x < width - band && y >= band && y < height - band) continue;
+      inBand++;
+      const i = y * width + x;
+      const r = pixels[i * 4], g = pixels[i * 4 + 1], b = pixels[i * 4 + 2];
+      // Sellers shoot against a light wall: a dark or coloured area at the edge is garment, not backdrop
+      if (!plain[i] || Math.min(r, g, b) < 150 || Math.max(r, g, b) - Math.min(r, g, b) > 40) continue;
+      plainInBand++;
+      for (let c = 0; c < 3; c++) bins[c][pixels[i * 4 + c]]++;
+    }
+  }
+  if (plainInBand < inBand * 0.15) throw new NoBackgroundError();
+  const wall = bins.map(bin => Math.round(median(bin, plainInBand) * 255));
+
+  // Spread inwards from the edge through plain, backdrop-coloured pixels only
+  const TOLERANCE = 18;
+  const sameColour = (i: number) => keep[i] < 0.5
+    && Math.abs(pixels[i * 4] - wall[0]) <= TOLERANCE
+    && Math.abs(pixels[i * 4 + 1] - wall[1]) <= TOLERANCE
+    && Math.abs(pixels[i * 4 + 2] - wall[2]) <= TOLERANCE;
+  const matches = (i: number) => plain[i] === 1 && sameColour(i);
+  const removed = new Uint8Array(count);
+  const queue = new Int32Array(count);
+  let head = 0, tail = 0;
+  const visit = (i: number) => { if (!removed[i] && matches(i)) { removed[i] = 1; queue[tail++] = i; } };
+  for (let x = 1; x < width - 1; x++) { visit(width + x); visit((height - 2) * width + x); }
+  for (let y = 1; y < height - 1; y++) { visit(y * width + 1); visit(y * width + width - 2); }
+  while (head < tail) {
+    const i = queue[head++];
+    const x = i % width, y = (i - x) / width;
+    if (x > 1) visit(i - 1);
+    if (x < width - 2) visit(i + 1);
+    if (y > 1) visit(i - width);
+    if (y < height - 2) visit(i + width);
+  }
+  // The outermost row and column take their neighbour's answer
+  for (let x = 0; x < width; x++) { removed[x] = removed[width + Math.min(Math.max(x, 1), width - 2)]; removed[(height - 1) * width + x] = removed[(height - 2) * width + Math.min(Math.max(x, 1), width - 2)]; }
+  for (let y = 0; y < height; y++) { removed[y * width] = removed[y * width + 1]; removed[y * width + width - 1] = removed[y * width + width - 2]; }
+  if (tail < count * 0.005) throw new NoBackgroundError();
+  // "Plain" stops a few pixels short of the item: take the cut up to it through backdrop-coloured pixels
+  const near = boxMean(removed, width, height, REACH);
+  for (let i = 0; i < count; i++) if (!removed[i] && near[i] > 0 && sameColour(i)) removed[i] = 1;
+
+  const soft = boxMean(removed, width, height, 1); // one-pixel soft edge, no hard steps
+  const result = new Float32Array(count);
+  for (let i = 0; i < count; i++) result[i] = 1 - Math.min(1, soft[i]);
+  return result;
 }
 
 const SHADOW_STRENGTH: Record<Shadow, number> = { none: 0, light: 0.14, medium: 0.26, harsh: 0.4 };

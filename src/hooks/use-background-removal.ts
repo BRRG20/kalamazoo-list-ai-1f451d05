@@ -321,6 +321,7 @@ export function useBackgroundRemoval() {
       const results = new Map<string, string>();
       const failedImages: number[] = [];
       const failedReasons = new Set<string>();
+      const noBackground: number[] = [];
       let savedCount = 0;
       // Clear previous batch tracking
       processedImagesRef.current.clear();
@@ -356,8 +357,12 @@ export function useBackgroundRemoval() {
               savedCount++;
             } catch (err) {
               console.error(`Failed to process ${url}:`, err);
-              failedImages.push(i + 1);
-              failedReasons.add(err instanceof Error ? err.message : 'The photo could not be processed.');
+              if (err instanceof Error && err.name === 'NoBackgroundError') {
+                noBackground.push(i + 1); // a close-up: nothing to whiten, so nothing failed
+              } else {
+                failedImages.push(i + 1);
+                failedReasons.add(err instanceof Error ? err.message : 'The photo could not be processed.');
+              }
             }
             finished++;
             setProgress({ current: finished, total: imageUrls.length, status: 'processing' });
@@ -372,8 +377,13 @@ export function useBackgroundRemoval() {
         });
 
         const message = `White backgrounds saved for ${savedCount} of ${imageUrls.length} photos`;
+        const closeUps = noBackground.length
+          ? `Photos ${noBackground.sort((a, b) => a - b).join(', ')} in this selection have no plain light background showing, so nothing needed whitening.`
+          : '';
         if (failedImages.length) {
-          toast.error(message, { description: `Not completed: photos ${failedImages.sort((a, b) => a - b).join(', ')} in this selection. Their originals were kept. ${[...failedReasons].join(' ')}`, duration: 20000 });
+          toast.error(message, { description: `Not completed: photos ${failedImages.sort((a, b) => a - b).join(', ')} in this selection. Their originals were kept. ${[...failedReasons].join(' ')}${closeUps ? ` ${closeUps}` : ''}`, duration: 20000 });
+        } else if (closeUps) {
+          toast.success(message, { description: closeUps, duration: 20000 });
         } else {
           toast.success(message);
         }
