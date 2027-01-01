@@ -275,14 +275,17 @@ export function ImageGallery({
     // Store original URL before processing for undo
     originalUrlsRef.current.set(image.id, image.url);
     
-    const newUrl = await applyGhostMannequin(image.url, batchId);
-    if (newUrl) {
-      await supabase
+    const newUrl = await applyGhostMannequin(image.url, batchId, async (url) => {
+      const { error } = await supabase
         .from('images')
-        .update({ url: newUrl, thumb_url: null })
-        .eq('id', image.id);
-      onUpdateImage(image.id, { url: newUrl, thumb_url: null } as any);
-    } else {
+        .update({ url, thumb_url: null })
+        .eq('id', image.id)
+        .select('id')
+        .single();
+      if (error) throw new Error(`Could not save this photo: ${error.message}`);
+      onUpdateImage(image.id, { url, thumb_url: null } as any);
+    });
+    if (!newUrl) {
       originalUrlsRef.current.delete(image.id);
     }
     setProcessingImageId(null);

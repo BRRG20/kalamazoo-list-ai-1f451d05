@@ -204,7 +204,8 @@ export function useBackgroundRemoval() {
   const applyGhostMannequin = useCallback(
     async (
       imageUrl: string, 
-      batchId: string
+      batchId: string,
+      onImageProcessed?: (newUrl: string) => Promise<void>
     ): Promise<string | null> => {
       setIsProcessing(true);
       setProgress({ current: 0, total: 1, status: 'processing' });
@@ -225,6 +226,8 @@ export function useBackgroundRemoval() {
         setProgress({ current: 0, total: 1, status: 'uploading' });
 
         const newUrl = await uploadProcessedImage(edited, user.id, batchId).finally(() => URL.revokeObjectURL(edited));
+        // An uploaded file is not a saved product photo yet
+        await onImageProcessed?.(newUrl);
 
         processedImagesRef.current.set(imageUrl, {
           originalUrl: imageUrl,

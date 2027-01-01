@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { signImageUrl, signImageUrls } from "../_shared/storage-url.ts";
+import { isBucketUrl, signImageUrl } from "../_shared/storage-url.ts";
+import { createClient } from "npm:@supabase/supabase-js@2";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -25,8 +26,22 @@ serve(async (req) => {
     }
 
     const { imageUrl: rawImageUrl, maskDataUrl, intensity, mode }: RequestBody = await req.json();
-    // Private bucket: give the AI a signed link it can actually open
-    const imageUrl = await signImageUrl(rawImageUrl);
+    // Signed as the signed-in user, so only their own photos can be opened
+    const client = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, {
+      global: { headers: { Authorization: req.headers.get('Authorization') || '' } },
+    });
+    const { data: { user } } = await client.auth.getUser();
+    if (!user) {
+      return new Response(JSON.stringify({ error: 'Please sign in before editing images.', success: false }), {
+        status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+    const imageUrl = await signImageUrl(rawImageUrl, client);
+    if (isBucketUrl(imageUrl)) {
+      return new Response(JSON.stringify({ error: 'This photo could not be opened with your account.', success: false }), {
+        status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
     
     if (!imageUrl) {
       throw new Error('imageUrl is required');
