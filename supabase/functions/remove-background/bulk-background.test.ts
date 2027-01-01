@@ -9,11 +9,14 @@ mock.module('@/integrations/supabase/client', () => ({ supabase: {
   auth: { getUser: async () => ({ data: { user: { id: 'seller' } } }), getSession: async () => ({ data: { session: { access_token: 'test-only' } } }) },
   storage: { from: () => ({ upload: async () => ({ error: null }), getPublicUrl: (path: string) => ({ data: { publicUrl: `https://test.invalid/${path}` } }) }) },
 } }));
-mock.module('@/lib/white-background', () => ({ opaqueWhitePng: async (blob: Blob) => blob }));
+const cutout = mock(async (_photo: Blob, _shadow?: string) => new Blob(['white'], { type: 'image/jpeg' }));
+mock.module('@/lib/white-background', () => ({ opaqueWhitePng: async (blob: Blob) => blob, whiteBackgroundPhoto: cutout }));
+mock.module('@/lib/storage-url', () => ({ resolveImageUrl: async (url: string) => url }));
+const photo = () => mock(async () => new Response(new Blob(['photo'], { type: 'image/jpeg' }))) as unknown as typeof fetch;
 mock.module('@/lib/upright-photo', () => ({ uprightPhotoDataUrl: async () => 'data:image/jpeg;base64,YQ==' }));
 const { useBackgroundRemoval } = await import('../../../src/hooks/use-background-removal');
 const originalFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = originalFetch; success.mockClear(); failure.mockClear(); });
+afterEach(() => { globalThis.fetch = originalFetch; success.mockClear(); failure.mockClear(); cutout.mockClear(); });
 const edit = { success: true, processedImageUrl: 'data:image/png;base64,YQ==' };
 const streamResponse = mock(async () => (async function* () {
   yield { type: 'response.output_text.delta', delta: JSON.stringify({ backgroundWhite: true, subjectPreserved: true, reason: '' }) };
@@ -47,7 +50,7 @@ describe('white-background quality gate', () => {
 
 describe('background-removal completion reporting', () => {
   test('waits for all four selected photos to save before reporting four successes', async () => {
-    globalThis.fetch = mock(async () => Response.json(edit)) as typeof fetch;
+    globalThis.fetch = photo();
     let finish!: () => void;
     const saving = new Promise<void>(resolve => { finish = resolve; });
     const saved: number[] = [];
@@ -58,36 +61,48 @@ describe('background-removal completion reporting', () => {
     expect(success).not.toHaveBeenCalled();
     finish();
     await operation;
-    expect(saved).toEqual([0, 1, 2, 3]);
+    expect(saved.sort()).toEqual([0, 1, 2, 3]);
+    expect(cutout).toHaveBeenCalledTimes(4);
     expect(success).toHaveBeenCalledWith('White backgrounds saved for 4 of 4 photos');
   });
   test('a failed save is not counted and identifies the unchanged photo', async () => {
-    globalThis.fetch = mock(async () => Response.json(edit)) as typeof fetch;
+    globalThis.fetch = photo();
     const results = await useBackgroundRemoval().removeBackgroundBulk(['a', 'b', 'c', 'd', 'e'], 'batch', async (_old, _new, index) => {
       if (index === 3) throw new Error('Save denied');
     });
     expect(results.size).toBe(4);
     expect(results.has('d')).toBe(false);
     expect(success).not.toHaveBeenCalled();
-    expect(failure).toHaveBeenCalledWith('White backgrounds saved for 4 of 5 photos', { description: 'Not completed: photos 4 in this selection. Their originals were kept; please retry these photos.' });
+    expect(failure).toHaveBeenCalledWith('White backgrounds saved for 4 of 5 photos', { description: 'Not completed: photos 4 in this selection. Their originals were kept. Save denied', duration: 20000 });
   });
-  test('an incomplete background edit is not uploaded, saved, or counted', async () => {
-    globalThis.fetch = mock(async () => Response.json({ success: false, fallback: true, error: 'White background check failed' })) as typeof fetch;
+  test('a refused cut-out (close-up, nothing found) is not uploaded, saved, or counted', async () => {
+    globalThis.fetch = photo();
+    cutout.mockImplementationOnce(async () => { throw new Error('This photo looks like a close-up'); });
     const save = mock(async () => {});
-    const results = await useBackgroundRemoval().removeBackgroundBulk(['a'], 'batch', save);
-    expect(results.size).toBe(0);
-    expect(save).not.toHaveBeenCalled();
+    const results = await useBackgroundRemoval().removeBackgroundBulk(['a', 'b'], 'batch', save);
+    expect(results.has('a')).toBe(false);
+    expect(save).toHaveBeenCalledTimes(1);
     expect(success).not.toHaveBeenCalled();
+    expect(failure).toHaveBeenCalledWith('White backgrounds saved for 1 of 2 photos', { description: 'Not completed: photos 1 in this selection. Their originals were kept. This photo looks like a close-up', duration: 20000 });
+  });
+  test('any number of selected photos is attempted, and the chosen shadow is applied', async () => {
+    globalThis.fetch = photo();
+    const urls = Array.from({ length: 40 }, (_, i) => `photo-${i}`);
+    const results = await useBackgroundRemoval().removeBackgroundBulk(urls, 'batch', async () => {}, { shadow: 'light' });
+    expect(results.size).toBe(40);
+    expect(cutout).toHaveBeenCalledTimes(40);
+    expect(cutout.mock.calls[0][1]).toBe('light');
+    expect(success).toHaveBeenCalledWith('White backgrounds saved for 40 of 40 photos');
   });
   test('duplicate source URLs still save each selected image by its own index', async () => {
-    globalThis.fetch = mock(async () => Response.json(edit)) as typeof fetch;
+    globalThis.fetch = photo();
     const saved: number[] = [];
     await useBackgroundRemoval().removeBackgroundBulk(['same', 'same'], 'batch', async (_old, _new, index) => { saved.push(index); });
     expect(saved).toEqual([0, 1]);
     expect(success).toHaveBeenCalledWith('White backgrounds saved for 2 of 2 photos');
   });
   test('single-photo save failure cannot show a success message', async () => {
-    globalThis.fetch = mock(async () => Response.json(edit)) as typeof fetch;
+    globalThis.fetch = photo();
     const result = await useBackgroundRemoval().removeBackgroundSingle('a', 'batch', {}, async () => { throw new Error('Photo was not saved'); });
     expect(result).toBeNull();
     expect(success).not.toHaveBeenCalled();

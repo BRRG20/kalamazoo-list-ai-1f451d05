@@ -1,19 +1,26 @@
 import { useState, useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
-import { opaqueWhitePng } from '@/lib/white-background';
+import { opaqueWhitePng, whiteBackgroundPhoto } from '@/lib/white-background';
 import { removeHangerOnly } from '@/lib/hanger-patch';
 import { resolveImageUrl } from '@/lib/storage-url';
-import { uprightPhotoDataUrl } from '@/lib/upright-photo';
 
 /** Hanger removal is mostly waiting on the AI, so a few photos are worked on at once. */
 const PHOTOS_AT_ONCE = 3;
 
-/** The seller's own photo, upright, opened with their own access (a sideways phone photo would come back sideways). */
-async function photoForAi(imageUrl: string): Promise<string> {
+/**
+ * The seller's own photo with everything around the item turned white, made in
+ * the browser from the original pixels (no AI redraw). Cutting out is heavy
+ * work, so photos take turns at it while their downloads and uploads overlap.
+ */
+let cutoutTurn: Promise<unknown> = Promise.resolve();
+async function whitePhotoUrl(imageUrl: string, shadow: 'none' | 'light' | 'medium' | 'harsh'): Promise<string> {
   const res = await fetch(await resolveImageUrl(imageUrl));
   if (!res.ok) throw new Error(`Could not open the original photo (${res.status})`);
-  return uprightPhotoDataUrl(await res.blob());
+  const original = await res.blob();
+  const turn = cutoutTurn.then(() => whiteBackgroundPhoto(original, shadow));
+  cutoutTurn = turn.catch(() => undefined);
+  return URL.createObjectURL(await turn);
 }
 
 export type ShadowType = 'none' | 'light' | 'medium' | 'harsh';
@@ -142,39 +149,11 @@ export function useBackgroundRemoval() {
           throw new Error('No active session');
         }
 
-        // Call edge function for AI background removal
-        const response = await fetch(
-          `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/remove-background`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${session.access_token}`,
-              'apikey': import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
-            },
-            body: JSON.stringify({ 
-              imageUrl: await photoForAi(imageUrl),
-              secondPass: options.secondPass ?? false,
-              shadow: options.shadow ?? 'none',
-            }),
-          }
-        );
-
-        if (!response.ok) {
-          const errorData = await response.json().catch(() => ({}));
-          throw new Error(errorData.error || `Processing failed: ${response.status}`);
-        }
-
-        const data = await response.json();
-        
-        if (!data.success || !data.processedImageUrl) {
-          throw new Error(data.error || 'No processed image returned');
-        }
+        const edited = await whitePhotoUrl(imageUrl, options.shadow ?? 'none');
 
         setProgress({ current: 0, total: 1, status: 'uploading' });
 
-        // Upload the base64 image to storage
-        const newUrl = await uploadProcessedImage(data.processedImageUrl, user.id, batchId, true);
+        const newUrl = await uploadProcessedImage(edited, user.id, batchId).finally(() => URL.revokeObjectURL(edited));
         await onImageProcessed?.(newUrl);
 
         // Store original URL for undo
@@ -341,6 +320,7 @@ export function useBackgroundRemoval() {
 
       const results = new Map<string, string>();
       const failedImages: number[] = [];
+      const failedReasons = new Set<string>();
       let savedCount = 0;
       // Clear previous batch tracking
       processedImagesRef.current.clear();
@@ -358,72 +338,32 @@ export function useBackgroundRemoval() {
           throw new Error('No active session');
         }
 
-        for (let i = 0; i < imageUrls.length; i++) {
-          const url = imageUrls[i];
-          setProgress({
-            current: i,
-            total: imageUrls.length,
-            status: 'processing',
-          });
+        let next = 0;
+        let finished = 0;
+        const worker = async () => {
+          while (next < imageUrls.length) {
+            const i = next++;
+            const url = imageUrls[i];
+            try {
+              const edited = await whitePhotoUrl(url, options.shadow ?? 'none');
+              const newUrl = await uploadProcessedImage(edited, user.id, batchId).finally(() => URL.revokeObjectURL(edited));
+              // An uploaded file is not a saved product photo yet.
+              await onImageProcessed?.(url, newUrl, i);
 
-          try {
-            // Call edge function for AI background removal
-            const response = await fetch(
-              `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/remove-background`,
-              {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'Authorization': `Bearer ${session.access_token}`,
-                  'apikey': import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
-                },
-                body: JSON.stringify({ 
-                  imageUrl: await photoForAi(url),
-                  secondPass: options.secondPass ?? false,
-                  shadow: options.shadow ?? 'none',
-                }),
-              }
-            );
-
-            if (!response.ok) {
-              const errorData = await response.json().catch(() => ({}));
-              console.error(`Failed to process ${url}:`, errorData.error || response.status);
+              // Store original URL for undo
+              processedImagesRef.current.set(url, { originalUrl: url, newUrl });
+              results.set(url, newUrl);
+              savedCount++;
+            } catch (err) {
+              console.error(`Failed to process ${url}:`, err);
               failedImages.push(i + 1);
-              continue;
+              failedReasons.add(err instanceof Error ? err.message : 'The photo could not be processed.');
             }
-
-            const data = await response.json();
-            
-            if (!data.success || !data.processedImageUrl) {
-              console.error(`No processed image for ${url}`);
-              failedImages.push(i + 1);
-              continue;
-            }
-
-            setProgress({
-              current: i,
-              total: imageUrls.length,
-              status: 'uploading',
-            });
-
-            // Upload the base64 image to storage
-            const newUrl = await uploadProcessedImage(data.processedImageUrl, user.id, batchId, true);
-            // A generated/uploaded file is not a saved product photo yet.
-            await onImageProcessed?.(url, newUrl, i);
-
-            // Store original URL for undo
-            processedImagesRef.current.set(url, {
-              originalUrl: url,
-              newUrl: newUrl,
-            });
-
-            results.set(url, newUrl);
-            savedCount++;
-          } catch (err) {
-            console.error(`Failed to process ${url}:`, err);
-            failedImages.push(i + 1);
+            finished++;
+            setProgress({ current: finished, total: imageUrls.length, status: 'processing' });
           }
-        }
+        };
+        await Promise.all(Array.from({ length: Math.min(PHOTOS_AT_ONCE, imageUrls.length) }, worker));
 
         setProgress({
           current: imageUrls.length,
@@ -433,7 +373,7 @@ export function useBackgroundRemoval() {
 
         const message = `White backgrounds saved for ${savedCount} of ${imageUrls.length} photos`;
         if (failedImages.length) {
-          toast.error(message, { description: `Not completed: photos ${failedImages.join(', ')} in this selection. Their originals were kept; please retry these photos.` });
+          toast.error(message, { description: `Not completed: photos ${failedImages.sort((a, b) => a - b).join(', ')} in this selection. Their originals were kept. ${[...failedReasons].join(' ')}`, duration: 20000 });
         } else {
           toast.success(message);
         }
