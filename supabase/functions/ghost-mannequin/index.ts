@@ -3,12 +3,20 @@ import { GatewayError } from "npm:@lovable.dev/ai-gateway@0.4.1";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
 import { z } from "npm:zod@3";
-import { signImageUrl } from "../_shared/storage-url.ts";
-import { eraseHanger, locateHanger } from "./hanger.ts";
+import { fillHangerGaps, locateHanger } from "./hanger.ts";
 
-const requestSchema = z.object({
-  imageUrl: z.string().min(1).refine(value => value.startsWith('https://') || value.startsWith('data:image/'), 'A valid image URL is required'),
-});
+// The app sends the photo itself (already turned upright), in two steps:
+// "locate" finds the hanger on the whole photo, "erase" fills the blanked-out hanger
+// gaps in the area around it.
+const photo = z.string().startsWith('data:image/').max(12_000_000);
+const requestSchema = z.discriminatedUnion('step', [
+  z.object({ step: z.literal('locate'), imageUrl: photo }),
+  z.object({
+    step: z.literal('erase'),
+    imageUrl: photo,
+    aspectRatio: z.enum(['1:1', '3:4', '4:3', '2:3', '3:2', '4:5', '5:4', '9:16', '16:9']),
+  }),
+]);
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
@@ -32,24 +40,16 @@ serve(async (req) => {
       return json({ error: 'A valid image is required.', details: parsed.error.flatten().fieldErrors, success: false }, 400);
     }
 
-    // Private bucket: give the AI a signed link it can actually open
-    const imageUrl = await signImageUrl(parsed.data.imageUrl);
-    console.log('Processing hanger removal:', imageUrl.substring(0, 50) + '...');
+    if (parsed.data.step === 'erase') {
+      const processedImageUrl = await fillHangerGaps(parsed.data.imageUrl, parsed.data.aspectRatio);
+      return json({ processedImageUrl, success: true });
+    }
 
-    // Locate the hanger and produce the hanger-free version side by side.
-    // The app only copies the hanger area from the edit; the rest stays original.
-    const [location, processedImage] = await Promise.all([locateHanger(imageUrl), eraseHanger(imageUrl)]);
-
+    const location = await locateHanger(parsed.data.imageUrl);
     if (location.hanger.length === 0) {
       return json({ error: 'No hanger was found in this photo, so it was left unchanged.', success: false });
     }
-
-    return json({
-      processedImageUrl: processedImage,
-      hangerBoxes: location.hanger,
-      protectBoxes: location.protect,
-      success: true,
-    });
+    return json({ hangerBoxes: location.hanger, protectBoxes: location.protect, success: true });
   } catch (error) {
     console.error('Error in ghost-mannequin function:', error);
 

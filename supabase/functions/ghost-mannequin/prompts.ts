@@ -1,20 +1,20 @@
-// Ghost mannequin = remove the hanger only. The app keeps every original pixel
-// outside the hanger area, so the edit must stay perfectly aligned with the photo.
-export const HANGER_EDIT_PROMPT = `Remove ONLY the clothes hanger from this photo. This is a real product photo for resale and must stay truthful.
+// Ghost mannequin = remove the hanger only. The app blanks the hanger out with
+// flat magenta blocks before the AI sees the photo, so the AI only has to fill
+// those gaps and has no reason to move or redraw the garment. The app then keeps
+// every original pixel outside the blocks.
+export const HANGER_FILL_PROMPT = `This is part of a real product photo for resale and it must stay truthful. The flat bright magenta blocks are holes cut out of the photo (a clothes hanger was there).
 
 THE ONLY ALLOWED CHANGE:
-- Erase the visible hanger (hook, neck and arms).
-- Where the hanger was in front of the garment, continue the real fabric that is already next to it: same colour, weave, texture, wear and fading.
-- Where the hanger was in front of the background, continue the real background that is already next to it.
+- Fill ONLY the magenta blocks with what really belongs behind them: continue the background and the garment's fabric and edges from the pixels right next to each block, with the same colour, weave, texture, wear, lighting and focus.
+- Do not draw a hanger, hook, body, mannequin or anything that is not in the photo.
 
 EVERYTHING ELSE MUST STAY IDENTICAL:
-- Do not crop, zoom, rotate, shift, straighten or reframe. Every part of the garment and background stays at exactly the same position and size, with the same image proportions.
+- Everything that is not magenta stays exactly where it is, pixel for pixel. Do not move, lift, lower, crop, zoom, rotate, shift, straighten or reframe.
 - Do not redraw, restyle, smooth, sharpen, relight, recolour, clean or "improve" the garment or the background.
 - Do not change the garment's shape, drape, creases, stains, fading or flaws.
 - Do not touch any text, label, tag, logo, print, graphic or embroidery. Never rewrite lettering.
-- Do not add a body, mannequin, collar shape or anything that is not in the photo.
 
-Return the same photo with only the hanger removed.`;
+Return the photo at the same framing with only the magenta blocks filled and no magenta left.`;
 
 export const HANGER_LOCATE_PROMPT = `You are measuring a clothing product photo. Coordinates are integers on a 0-1000 grid: left/right run across the full image width, top/bottom down the full image height.
 

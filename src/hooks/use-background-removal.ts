@@ -2,7 +2,7 @@ import { useState, useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import { opaqueWhitePng } from '@/lib/white-background';
-import { patchHangerOnly, type GridBox } from '@/lib/hanger-patch';
+import { removeHangerOnly } from '@/lib/hanger-patch';
 import { resolveImageUrl } from '@/lib/storage-url';
 
 export type ShadowType = 'none' | 'light' | 'medium' | 'harsh';
@@ -34,8 +34,7 @@ export function useBackgroundRemoval() {
     base64Data: string,
     userId: string,
     batchId: string,
-    whiteBackground = false,
-    hangerPatch?: { originalUrl: string; hanger: GridBox[]; protect: GridBox[] }
+    whiteBackground = false
   ): Promise<string> => {
     let blob: Blob;
     if (base64Data.startsWith('data:')) {
@@ -56,20 +55,14 @@ export function useBackgroundRemoval() {
 
     if (whiteBackground) blob = await opaqueWhitePng(blob);
 
-    if (hangerPatch) {
-      // Ghost mannequin: keep the real photo and take only the hanger area from the edit
-      const originalRes = await fetch(await resolveImageUrl(hangerPatch.originalUrl));
-      if (!originalRes.ok) throw new Error(`Could not open the original photo (${originalRes.status})`);
-      blob = await patchHangerOnly(await originalRes.blob(), blob, hangerPatch.hanger, hangerPatch.protect);
-    }
-
-    const fileName = `bg-removed-${Date.now()}-${Math.random().toString(36).substring(7)}.png`;
+    const isJpeg = blob.type === 'image/jpeg';
+    const fileName = `bg-removed-${Date.now()}-${Math.random().toString(36).substring(7)}.${isJpeg ? 'jpg' : 'png'}`;
     const filePath = `${userId}/${batchId || 'edits'}/${fileName}`;
 
     const { error: uploadError } = await supabase.storage
       .from('product-images')
       .upload(filePath, blob, {
-        contentType: 'image/png',
+        contentType: isJpeg ? 'image/jpeg' : 'image/png',
         upsert: false,
       });
 
@@ -82,6 +75,37 @@ export function useBackgroundRemoval() {
       .getPublicUrl(filePath);
 
     return urlData.publicUrl;
+  };
+
+  // Ghost mannequin: the real photo with only the hanger area replaced
+  const hangerRemovedPhoto = async (imageUrl: string, accessToken: string): Promise<Blob> => {
+    const originalRes = await fetch(await resolveImageUrl(imageUrl));
+    if (!originalRes.ok) throw new Error(`Could not open the original photo (${originalRes.status})`);
+    const ask = async (body: Record<string, string>) => {
+      const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/ghost-mannequin`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${accessToken}`,
+          'apikey': import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+        },
+        body: JSON.stringify(body),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.success) throw new Error(data.error || `Processing failed: ${response.status}`);
+      return data;
+    };
+    return removeHangerOnly(await originalRes.blob(), {
+      locate: async photo => {
+        const data = await ask({ step: 'locate', imageUrl: photo });
+        return { hanger: data.hangerBoxes ?? [], protect: data.protectBoxes ?? [] };
+      },
+      erase: async (area, aspectRatio) => {
+        const data = await ask({ step: 'erase', imageUrl: area, aspectRatio });
+        if (!data.processedImageUrl) throw new Error('No processed image returned');
+        return (await fetch(data.processedImageUrl)).blob();
+      },
+    });
   };
 
   const removeBackgroundSingle = useCallback(
@@ -183,32 +207,11 @@ export function useBackgroundRemoval() {
           throw new Error('No active session');
         }
 
-        const response = await fetch(
-          `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/ghost-mannequin`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${session.access_token}`,
-            },
-            body: JSON.stringify({ imageUrl }),
-          }
-        );
-
-        if (!response.ok) {
-          const errorData = await response.json().catch(() => ({}));
-          throw new Error(errorData.error || `Processing failed: ${response.status}`);
-        }
-
-        const data = await response.json();
-        
-        if (!data.success || !data.processedImageUrl) {
-          throw new Error(data.error || 'No processed image returned');
-        }
+        const edited = URL.createObjectURL(await hangerRemovedPhoto(imageUrl, session.access_token));
 
         setProgress({ current: 0, total: 1, status: 'uploading' });
 
-        const newUrl = await uploadProcessedImage(data.processedImageUrl, user.id, batchId, false, { originalUrl: imageUrl, hanger: data.hangerBoxes ?? [], protect: data.protectBoxes ?? [] });
+        const newUrl = await uploadProcessedImage(edited, user.id, batchId).finally(() => URL.revokeObjectURL(edited));
 
         processedImagesRef.current.set(imageUrl, {
           originalUrl: imageUrl,
@@ -267,30 +270,7 @@ export function useBackgroundRemoval() {
           });
 
           try {
-            const response = await fetch(
-              `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/ghost-mannequin`,
-              {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'Authorization': `Bearer ${session.access_token}`,
-                },
-                body: JSON.stringify({ imageUrl: url }),
-              }
-            );
-
-            if (!response.ok) {
-              const errorData = await response.json().catch(() => ({}));
-              console.error(`Failed to process ${url}:`, errorData.error || response.status);
-              continue;
-            }
-
-            const data = await response.json();
-            
-            if (!data.success || !data.processedImageUrl) {
-              console.error(`No processed image for ${url}`);
-              continue;
-            }
+            const edited = URL.createObjectURL(await hangerRemovedPhoto(url, session.access_token));
 
             setProgress({
               current: i,
@@ -298,7 +278,7 @@ export function useBackgroundRemoval() {
               status: 'uploading',
             });
 
-            const newUrl = await uploadProcessedImage(data.processedImageUrl, user.id, batchId, false, { originalUrl: url, hanger: data.hangerBoxes ?? [], protect: data.protectBoxes ?? [] });
+            const newUrl = await uploadProcessedImage(edited, user.id, batchId).finally(() => URL.revokeObjectURL(edited));
 
             processedImagesRef.current.set(url, {
               originalUrl: url,

@@ -1,5 +1,5 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { signImageUrl } from "../_shared/storage-url.ts";
+import { isBucketUrl, signImageUrl } from "../_shared/storage-url.ts";
 import { generateChatCompletion, GatewayError } from "npm:@lovable.dev/ai-gateway@0.4.1";
 import type {} from "../_shared/ai-gateway/models.d.ts";
 import { backgroundRemovalPrompt, CLEANUP_PROMPT } from "./prompts.ts";
@@ -69,7 +69,13 @@ serve(async (req) => {
     }
     const { imageUrl: rawImageUrl, secondPass, shadow } = parsed.data;
     // Private bucket: give the AI a signed link it can actually open
-    const imageUrl = await signImageUrl(rawImageUrl);
+    // Signed as the signed-in user, so only their own photos can be opened.
+    const imageUrl = await signImageUrl(rawImageUrl, client);
+    if (isBucketUrl(imageUrl)) {
+      return new Response(JSON.stringify({ error: 'This photo could not be opened with your account.', success: false }), {
+        status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
     
     if (!imageUrl) {
       throw new Error('imageUrl is required');

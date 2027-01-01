@@ -1,20 +1,22 @@
 import { generateChatCompletion, streamResponse } from "npm:@lovable.dev/ai-gateway@0.4.1";
 import type {} from "../_shared/ai-gateway/models.d.ts";
-import { cleanBoxes, GridBox, HANGER_EDIT_PROMPT, HANGER_LOCATE_PROMPT, HANGER_LOCATE_SCHEMA } from "./prompts.ts";
+import { cleanBoxes, GridBox, HANGER_FILL_PROMPT, HANGER_LOCATE_PROMPT, HANGER_LOCATE_SCHEMA } from "./prompts.ts";
 
-/** Ask the image model for the photo with the hanger erased. */
-export async function eraseHanger(imageUrl: string): Promise<string> {
+/** Ask the image model to fill the blanked-out hanger gaps. */
+export async function fillHangerGaps(imageUrl: string, aspectRatio: string): Promise<string> {
   const data = await generateChatCompletion({
     // Same model the gateway resolved the retired preview alias to.
     model: 'google/gemini-2.5-flash-image',
     messages: [{
       role: 'user',
       content: [
-        { type: 'text', text: HANGER_EDIT_PROMPT },
+        { type: 'text', text: HANGER_FILL_PROMPT },
         { type: 'image_url', image_url: { url: imageUrl } },
       ],
     }],
     modalities: ['image', 'text'],
+    // Same proportions as the area we sent, so the result lines up with the photo
+    image_config: { aspect_ratio: aspectRatio },
   });
   const message = data.choices?.[0]?.message;
   if (message?.refusal) throw new Error('The image could not be edited. Your original photo is unchanged.');

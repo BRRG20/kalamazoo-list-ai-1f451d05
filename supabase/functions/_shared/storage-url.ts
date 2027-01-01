@@ -29,15 +29,26 @@ function getAdmin() {
   return admin;
 }
 
-/** Sign many URLs in one call. Non-bucket URLs (data:, external) pass through. */
-export async function signImageUrls(urls: unknown): Promise<string[]> {
+type StorageClient = Pick<ReturnType<typeof createClient>, "storage">;
+
+/** True for a stored link to one of our bucket files (needs signing before anyone can open it). */
+export function isBucketUrl(url: string): boolean {
+  return url.includes(PUBLIC_MARKER);
+}
+
+/**
+ * Sign many URLs in one call. Non-bucket URLs (data:, external) pass through.
+ * Pass the signed-in user's client to sign only photos that user may open;
+ * a photo they may not open comes back unsigned.
+ */
+export async function signImageUrls(urls: unknown, client: StorageClient = getAdmin()): Promise<string[]> {
   if (!Array.isArray(urls)) return [];
   const list = urls.map((u) => (typeof u === "string" ? u : ""));
   const paths = list.map(pathFromUrl);
   const toSign = [...new Set(paths.filter((p): p is string => !!p))];
   if (toSign.length === 0) return list;
 
-  const { data, error } = await getAdmin().storage.from(BUCKET).createSignedUrls(toSign, SIGN_SECONDS);
+  const { data, error } = await client.storage.from(BUCKET).createSignedUrls(toSign, SIGN_SECONDS);
   if (error || !data) {
     console.error("[storage-url] Failed to sign image URLs:", error);
     return list;
@@ -49,7 +60,7 @@ export async function signImageUrls(urls: unknown): Promise<string[]> {
   return list.map((u, i) => (paths[i] && signed.get(paths[i]!)) || u);
 }
 
-export async function signImageUrl(url: unknown): Promise<string> {
+export async function signImageUrl(url: unknown, client?: StorageClient): Promise<string> {
   if (typeof url !== "string" || !url) return typeof url === "string" ? url : "";
-  return (await signImageUrls([url]))[0];
+  return (await signImageUrls([url], client))[0];
 }
