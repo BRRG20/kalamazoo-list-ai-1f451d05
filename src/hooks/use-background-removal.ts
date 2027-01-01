@@ -112,7 +112,8 @@ export function useBackgroundRemoval() {
     async (
       imageUrl: string, 
       batchId: string,
-      options: BackgroundRemovalOptions = {}
+      options: BackgroundRemovalOptions = {},
+      onImageProcessed?: (newUrl: string) => Promise<void>
     ): Promise<string | null> => {
       setIsProcessing(true);
       setProgress({ current: 0, total: 1, status: 'processing' });
@@ -163,6 +164,7 @@ export function useBackgroundRemoval() {
 
         // Upload the base64 image to storage
         const newUrl = await uploadProcessedImage(data.processedImageUrl, user.id, batchId, true);
+        await onImageProcessed?.(newUrl);
 
         // Store original URL for undo
         processedImagesRef.current.set(imageUrl, {
@@ -316,7 +318,7 @@ export function useBackgroundRemoval() {
     async (
       imageUrls: string[],
       batchId: string,
-      onImageProcessed?: (originalUrl: string, newUrl: string) => void,
+      onImageProcessed?: (originalUrl: string, newUrl: string, imageIndex: number) => void | Promise<void>,
       options: BackgroundRemovalOptions = {}
     ): Promise<Map<string, string>> => {
       if (imageUrls.length === 0) return new Map();
@@ -325,6 +327,8 @@ export function useBackgroundRemoval() {
       setProgress({ current: 0, total: imageUrls.length, status: 'processing' });
 
       const results = new Map<string, string>();
+      const failedImages: number[] = [];
+      let savedCount = 0;
       // Clear previous batch tracking
       processedImagesRef.current.clear();
 
@@ -371,6 +375,7 @@ export function useBackgroundRemoval() {
             if (!response.ok) {
               const errorData = await response.json().catch(() => ({}));
               console.error(`Failed to process ${url}:`, errorData.error || response.status);
+              failedImages.push(i + 1);
               continue;
             }
 
@@ -378,6 +383,7 @@ export function useBackgroundRemoval() {
             
             if (!data.success || !data.processedImageUrl) {
               console.error(`No processed image for ${url}`);
+              failedImages.push(i + 1);
               continue;
             }
 
@@ -389,6 +395,8 @@ export function useBackgroundRemoval() {
 
             // Upload the base64 image to storage
             const newUrl = await uploadProcessedImage(data.processedImageUrl, user.id, batchId, true);
+            // A generated/uploaded file is not a saved product photo yet.
+            await onImageProcessed?.(url, newUrl, i);
 
             // Store original URL for undo
             processedImagesRef.current.set(url, {
@@ -397,19 +405,25 @@ export function useBackgroundRemoval() {
             });
 
             results.set(url, newUrl);
-            onImageProcessed?.(url, newUrl);
+            savedCount++;
           } catch (err) {
             console.error(`Failed to process ${url}:`, err);
+            failedImages.push(i + 1);
           }
         }
 
         setProgress({
           current: imageUrls.length,
           total: imageUrls.length,
-          status: 'complete',
+          status: failedImages.length ? 'error' : 'complete',
         });
 
-        toast.success(`Background removed from ${results.size} of ${imageUrls.length} images`);
+        const message = `White backgrounds saved for ${savedCount} of ${imageUrls.length} photos`;
+        if (failedImages.length) {
+          toast.error(message, { description: `Not completed: photos ${failedImages.join(', ')} in this selection. Their originals were kept; please retry these photos.` });
+        } else {
+          toast.success(message);
+        }
         return results;
       } catch (error) {
         console.error('Bulk background removal failed:', error);

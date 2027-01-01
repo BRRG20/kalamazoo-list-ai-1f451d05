@@ -885,23 +885,23 @@ export function BatchDetail({
     // Store undo data before processing
     const undoEntries: { imageId: string; originalUrl: string; newUrl: string }[] = [];
     
-    await removeBackgroundBulk(imageData.map(d => d.url), batch.id, async (originalUrl, newUrl) => {
-      // Find the image data for this URL
-      const imgInfo = imageData.find(d => d.url === originalUrl);
-      if (!imgInfo) return;
-      
-      // Store for undo
-      undoEntries.push({ imageId: imgInfo.id, originalUrl, newUrl });
+    await removeBackgroundBulk(imageData.map(d => d.url), batch.id, async (originalUrl, newUrl, imageIndex) => {
+      // Match the selected image by index, even when two images share a URL.
+      const imgInfo = imageData[imageIndex];
+      if (!imgInfo) throw new Error('The selected photo could not be found.');
       
       // Update the image URL in the database
       const { error } = await supabase
         .from('images')
         .update({ url: newUrl, thumb_url: null })
-        .eq('id', imgInfo.id);
+        .eq('id', imgInfo.id)
+        .select('id')
+        .single();
       
-      if (!error) {
-        // Update local state
-        setProductImages(prev => {
+      if (error) throw new Error(`Could not save photo ${imageIndex + 1}: ${error.message}`);
+      undoEntries.push({ imageId: imgInfo.id, originalUrl, newUrl });
+      // Update local state only after the saved row is confirmed.
+      setProductImages(prev => {
           const updated = { ...prev };
           for (const productId of Object.keys(updated)) {
             updated[productId] = updated[productId].map(img =>
@@ -909,8 +909,7 @@ export function BatchDetail({
             );
           }
           return updated;
-        });
-      }
+      });
     }, bgRemovalOptions);
     
     // Store undo data for this batch operation
@@ -924,7 +923,7 @@ export function BatchDetail({
     
     // Refresh images after completion
     handleRefreshImages();
-  }, [selectedProductIds, productImages, batch.id, removeBackgroundBulk]);
+  }, [selectedProductIds, productImages, batch.id, removeBackgroundBulk, bgRemovalOptions]);
 
   // Undo background removal
   const handleUndoBackgroundRemoval = useCallback(async () => {

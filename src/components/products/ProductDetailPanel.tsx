@@ -1108,17 +1108,19 @@ export function ProductDetailPanel({
                   onClick={async () => {
                     const undoEntries: { imageId: string; originalUrl: string; newUrl: string }[] = [];
                     const imageUrls = images.map(img => img.url);
-                    await removeBackgroundBulk(imageUrls, batchId, async (originalUrl, newUrl) => {
-                      const img = images.find(i => i.url === originalUrl);
+                    await removeBackgroundBulk(imageUrls, batchId, async (originalUrl, newUrl, imageIndex) => {
+                      const img = images[imageIndex];
                       if (img) {
-                        // Store for undo
-                        undoEntries.push({ imageId: img.id, originalUrl, newUrl });
-                        await supabase
+                        const { error } = await supabase
                           .from('images')
                           .update({ url: newUrl, thumb_url: null })
-                          .eq('id', img.id);
+                          .eq('id', img.id)
+                          .select('id')
+                          .single();
+                        if (error) throw new Error(`Could not save photo ${imageIndex + 1}: ${error.message}`);
+                        undoEntries.push({ imageId: img.id, originalUrl, newUrl });
                         onUpdateImage(img.id, { url: newUrl, thumb_url: null } as any);
-                      }
+                      } else throw new Error('The selected photo could not be found.');
                     });
                     if (undoEntries.length > 0) {
                       setBgUndoData(undoEntries);

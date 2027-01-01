@@ -250,14 +250,17 @@ export function ImageGallery({
     // Store original URL before processing for undo
     originalUrlsRef.current.set(image.id, image.url);
     
-    const newUrl = await removeBackgroundSingle(image.url, batchId, bgRemovalOptions);
-    if (newUrl) {
-      await supabase
+    const newUrl = await removeBackgroundSingle(image.url, batchId, bgRemovalOptions, async (url) => {
+      const { error } = await supabase
         .from('images')
-        .update({ url: newUrl, thumb_url: null })
-        .eq('id', image.id);
-      onUpdateImage(image.id, { url: newUrl, thumb_url: null } as any);
-    } else {
+        .update({ url, thumb_url: null })
+        .eq('id', image.id)
+        .select('id')
+        .single();
+      if (error) throw new Error(`Could not save this photo: ${error.message}`);
+      onUpdateImage(image.id, { url, thumb_url: null } as any);
+    });
+    if (!newUrl) {
       // If failed, remove from undo map
       originalUrlsRef.current.delete(image.id);
     }

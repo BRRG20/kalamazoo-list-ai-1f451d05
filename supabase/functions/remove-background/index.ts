@@ -6,6 +6,7 @@ import { backgroundRemovalPrompt, CLEANUP_PROMPT } from "./prompts.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { z } from "npm:zod@3";
 import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
+import { verifyWhiteBackground } from './verification.ts';
 
 const requestSchema = z.object({
   imageUrl: z.string().min(1).refine(value => value.startsWith('https://') || value.startsWith('data:image/'), 'A valid image URL is required'),
@@ -102,9 +103,13 @@ serve(async (req) => {
       }
     }
 
+    await verifyWhiteBackground(imageUrl, processedImage, shadow);
+    console.log('White background and subject preservation verified');
+
     return new Response(JSON.stringify({ 
       processedImageUrl: processedImage,
-      success: true 
+      success: true,
+      verified: true
     }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
