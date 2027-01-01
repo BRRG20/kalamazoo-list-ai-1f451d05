@@ -13,7 +13,7 @@ export function hangerMask(width: number, height: number, hanger: GridBox[], pro
   const mask = new Float32Array(width * height);
   const longest = Math.max(width, height);
   const pad = Math.max(1, Math.round(longest * HANGER_PAD));
-  const feather = Math.max(1, Math.round(longest * 0.02));
+  const feather = Math.max(1, Math.round(longest * 0.03));
   const px = (box: GridBox) => ({
     x0: Math.floor(box.left / 1000 * width), x1: Math.ceil(box.right / 1000 * width),
     y0: Math.floor(box.top / 1000 * height), y1: Math.ceil(box.bottom / 1000 * height),
@@ -70,48 +70,6 @@ export function paintedMask(maskPixels: Uint8ClampedArray): Float32Array {
   return mask;
 }
 
-type ReadImage = (image: ImageBitmap, filter?: string) => ImageData;
-
-/** The original photo, with the AI edit copied in only where makeMask allows. */
-async function patchOriginal(
-  originalBlob: Blob,
-  editedBlob: Blob,
-  makeMask: (width: number, height: number, read: ReadImage) => Float32Array,
-): Promise<Blob> {
-  const [original, edited] = await Promise.all([createImageBitmap(originalBlob), createImageBitmap(editedBlob)]);
-  try {
-    const { width, height } = original;
-    const originalRatio = width / height;
-    if (Math.abs(edited.width / edited.height - originalRatio) / originalRatio > 0.03) {
-      throw new Error('The edit did not line up with your photo, so it was left unchanged. Please try again.');
-    }
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const context = canvas.getContext('2d', { willReadFrequently: true });
-    if (!context) throw new Error('Could not prepare the photo');
-    context.imageSmoothingQuality = 'high';
-    const read: ReadImage = (image, filter = 'none') => {
-      context.clearRect(0, 0, width, height);
-      context.filter = filter;
-      context.drawImage(image, 0, 0, width, height);
-      context.filter = 'none';
-      return context.getImageData(0, 0, width, height);
-    };
-    const mask = makeMask(width, height, read);
-    const editedPixels = read(edited).data;
-    const base = read(original);
-    blendHangerPixels(base.data, editedPixels, mask);
-    context.putImageData(base, 0, 0);
-    return await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(result => result ? resolve(result) : reject(new Error('Could not save the photo')), 'image/png');
-    });
-  } finally {
-    original.close();
-    edited.close();
-  }
-}
-
 const RATIOS = ['1:1', '3:4', '4:3', '2:3', '3:2', '4:5', '5:4', '9:16', '16:9'] as const;
 export type AspectRatio = typeof RATIOS[number];
 /** A pixel rectangle of the photo, and the proportions the AI is asked to keep for it. */
@@ -136,6 +94,13 @@ export function hangerArea(width: number, height: number, hanger: GridBox[]): Ph
   }
   const start = (centre: number, size: number) => Math.round(Math.min(Math.max(centre - side / 2, 0), size - side));
   return { x: start((left + right) / 2, width), y: start((top + bottom) / 2, height), width: side, height: side, aspectRatio: '1:1' };
+}
+
+/** A box measured on an area's 0-1000 grid, measured on the whole photo's grid instead. */
+export function boxFromArea(box: GridBox, area: PhotoArea, width: number, height: number): GridBox {
+  const x = (value: number) => (value / 1000 * area.width + area.x) / width * 1000;
+  const y = (value: number) => (value / 1000 * area.height + area.y) / height * 1000;
+  return { left: x(box.left), right: x(box.right), top: y(box.top), bottom: y(box.bottom) };
 }
 
 /** The same box measured on the 0-1000 grid of an area instead of the whole photo. */
@@ -197,76 +162,116 @@ export function fitEdit(original: Uint8ClampedArray, edited: Uint8ClampedArray, 
   return best;
 }
 
-/** Above this the edit no longer matches the photo around the hanger, so it is thrown away. */
+/**
+ * The AI's fill is often a shade lighter, darker or warmer than the photo, which
+ * shows as a faint line around it. Measure that shade difference on the real
+ * pixels right around the filled area and take it out of the fill.
+ */
+export function matchColour(edited: Uint8ClampedArray, original: Uint8ClampedArray, mask: Float32Array, width: number): void {
+  const height = mask.length / width;
+  let x0 = width, y0 = height, x1 = -1, y1 = -1;
+  for (let p = 0; p < mask.length; p++) {
+    if (mask[p] === 0) continue;
+    const x = p % width, y = (p - x) / width;
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+  }
+  if (x1 < 0) return;
+  const near = Math.round(Math.max(width, height) * 0.08);
+  const step = Math.max(1, Math.round(Math.max(width, height) / 400));
+  const sum = [0, 0, 0];
+  let count = 0;
+  for (let y = Math.max(0, y0 - near); y <= Math.min(height - 1, y1 + near); y += step) {
+    for (let x = Math.max(0, x0 - near); x <= Math.min(width - 1, x1 + near); x += step) {
+      const p = y * width + x, i = p * 4;
+      if (mask[p] > 0 || edited[i + 3] === 0) continue;
+      for (let channel = 0; channel < 3; channel++) sum[channel] += original[i + channel] - edited[i + channel];
+      count++;
+    }
+  }
+  if (count === 0) return;
+  // A big difference is not a shade: leave it to the line-up check rather than hide it
+  const shift = sum.map(total => Math.max(-24, Math.min(24, total / count)));
+  for (let p = 0; p < mask.length; p++) {
+    if (mask[p] === 0) continue;
+    for (let channel = 0; channel < 3; channel++) edited[p * 4 + channel] += shift[channel];
+  }
+}
+
+/** Above this the edit no longer matches the photo around the changed area, so it is thrown away. */
 export const MAX_MISMATCH = 10;
 const FIT_SIZE = 128;
+const MISALIGNED = 'The edit did not line up with your photo, so it was left unchanged. Please try again.';
 
-export interface HangerSteps {
-  /** Where the hanger is, and which labels/logos must stay original (boxes on the whole photo). */
-  locate(photoDataUrl: string): Promise<{ hanger: GridBox[]; protect: GridBox[] }>;
-  /** The given area, which has the hanger blanked out, with those gaps filled in. */
-  erase(areaDataUrl: string, aspectRatio: AspectRatio): Promise<Blob>;
+const UNFILLED = 'The hanger area could not be filled in, so your photo was left unchanged. Please try again.';
+
+/** Share of the area to be replaced where the AI left the magenta blank instead of filling it. */
+export function unfilledShare(edited: Uint8ClampedArray, mask: Float32Array): number {
+  let blank = 0, total = 0;
+  for (let p = 0; p < mask.length; p++) {
+    if (mask[p] === 0) continue;
+    total++;
+    const i = p * 4;
+    if (edited[i] > 215 && edited[i + 1] < 80 && edited[i + 2] > 215) blank++;
+  }
+  return total ? blank / total : 0;
+}
+
+type Source = ImageBitmap | HTMLCanvasElement;
+const shrink = (w: number, h: number, longest: number) => {
+  const factor = Math.min(1, longest / Math.max(w, h));
+  return [Math.round(w * factor), Math.round(h * factor)] as const;
+};
+const canvasOf = (width = 1, height = 1) => {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) throw new Error('Could not prepare the photo');
+  return { canvas, context };
+};
+/** Photos stay photos (a full-size phone picture as PNG would be tens of MB); top quality so the untouched parts keep their detail. */
+const savePhoto = (canvas: HTMLCanvasElement, originalType: string) => new Promise<Blob>((resolve, reject) => {
+  canvas.toBlob(result => result ? resolve(result) : reject(new Error('Could not save the photo')),
+    originalType === 'image/png' ? 'image/png' : 'image/jpeg', 1);
+});
+
+interface AreaEdit {
+  area: PhotoArea;
+  /** How much of the AI edit to use per pixel with the area drawn at w x h (0 = keep the photo). */
+  mask(w: number, h: number, forFit: boolean): Float32Array;
+  /** True when prepare blanks parts out in magenta: an edit that leaves the blanks in is refused. */
+  blanked?: boolean;
+  /** Marks drawn on the copy of the area the AI is shown. */
+  prepare?(context: CanvasRenderingContext2D, w: number, h: number): void;
+  /** The AI's edit of the area (sent at w x h). */
+  fill(areaDataUrl: string, aspectRatio: AspectRatio, w: number, h: number): Promise<Blob>;
 }
 
 /**
- * Ghost mannequin: the original photo at full size, with only the hanger area
- * taken from the AI edit. The AI is only ever shown the area around the hanger.
+ * Shows the AI one area of the photo and returns that area at full size with the
+ * AI edit lined up, shade-matched and copied in only where the mask allows.
+ * A small area keeps the AI from re-imagining the rest and keeps the detail sharp.
  */
-export async function removeHangerOnly(originalBlob: Blob, steps: HangerSteps): Promise<Blob> {
-  // Decoded the way the browser shows it, so phone photos saved sideways are upright here
-  const original = await createImageBitmap(originalBlob);
-  let edited: ImageBitmap | undefined;
+async function editAreaOnly(source: Source, edit: AreaEdit): Promise<ImageData> {
+  const { area } = edit;
+  const { canvas, context } = canvasOf();
+  const draw = (image: Source, from: { x: number; y: number; width: number; height: number }, w: number, h: number) => {
+    canvas.width = w;
+    canvas.height = h;
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(image, from.x, from.y, from.width, from.height, 0, 0, w, h);
+  };
+  const [sentWidth, sentHeight] = shrink(area.width, area.height, 1024);
+  draw(source, area, sentWidth, sentHeight);
+  edit.prepare?.(context, sentWidth, sentHeight);
+  const edited = await createImageBitmap(await edit.fill(canvas.toDataURL('image/jpeg', 0.92), area.aspectRatio, sentWidth, sentHeight));
   try {
-    const { width, height } = original;
-    const canvas = document.createElement('canvas');
-    const context = canvas.getContext('2d', { willReadFrequently: true });
-    if (!context) throw new Error('Could not prepare the photo');
-    const draw = (image: ImageBitmap, from: { x: number; y: number; width: number; height: number }, w: number, h: number) => {
-      canvas.width = w;
-      canvas.height = h;
-      context.imageSmoothingQuality = 'high';
-      context.drawImage(image, from.x, from.y, from.width, from.height, 0, 0, w, h);
-    };
-    const shrink = (w: number, h: number, longest: number) => {
-      const factor = Math.min(1, longest / Math.max(w, h));
-      return [Math.round(w * factor), Math.round(h * factor)] as const;
-    };
-    const jpeg = () => canvas.toDataURL('image/jpeg', 0.92);
-    const whole = { x: 0, y: 0, width, height };
-
-    draw(original, whole, ...shrink(width, height, 1536));
-    const { hanger, protect } = await steps.locate(jpeg());
-    if (hanger.length === 0) throw new Error('No hanger was found in this photo, so it was left unchanged.');
-
-    const area = hangerArea(width, height, hanger);
-    const local = (boxes: GridBox[]) => boxes.map(box => boxInArea(box, area, width, height));
-    const [sentWidth, sentHeight] = shrink(area.width, area.height, 1024);
-    draw(original, area, sentWidth, sentHeight);
-    // Blank the hanger out before the AI sees the photo: it can only fill the gaps,
-    // so it has nothing to "remove" and no reason to move or redraw the garment.
-    const pad = Math.round(Math.max(sentWidth, sentHeight) * HANGER_PAD);
-    const sent = (box: GridBox, margin: number) => [
-      box.left / 1000 * sentWidth - margin, box.top / 1000 * sentHeight - margin,
-      (box.right - box.left) / 1000 * sentWidth + margin * 2, (box.bottom - box.top) / 1000 * sentHeight + margin * 2,
-    ] as const;
-    context.fillStyle = '#ff00ff';
-    for (const box of local(hanger)) context.fillRect(...sent(box, pad));
-    // Labels and logos stay visible so the fill is drawn around them, not over them
-    for (const box of local(protect)) {
-      const [x, y, w, h] = sent(box, 0);
-      context.drawImage(original, area.x + x / sentWidth * area.width, area.y + y / sentHeight * area.height,
-        w / sentWidth * area.width, h / sentHeight * area.height, x, y, w, h);
-    }
-    edited = await createImageBitmap(await steps.erase(jpeg(), area.aspectRatio));
-
-    draw(original, area, FIT_SIZE, FIT_SIZE);
+    draw(source, area, FIT_SIZE, FIT_SIZE);
     const before = context.getImageData(0, 0, FIT_SIZE, FIT_SIZE).data;
     draw(edited, { x: 0, y: 0, width: edited.width, height: edited.height }, FIT_SIZE, FIT_SIZE);
     const after = context.getImageData(0, 0, FIT_SIZE, FIT_SIZE).data;
-    const fit = fitEdit(before, after, FIT_SIZE, hangerMask(FIT_SIZE, FIT_SIZE, local(hanger), []));
-    if (fit.mismatch > MAX_MISMATCH) {
-      throw new Error('The edit did not line up with your photo, so it was left unchanged. Please try again.');
-    }
+    const fit = fitEdit(before, after, FIT_SIZE, edit.mask(FIT_SIZE, FIT_SIZE, true));
+    if (!(fit.mismatch <= MAX_MISMATCH)) throw new Error(MISALIGNED);
 
     // The edit, stretched back over the area exactly where it belongs
     canvas.width = area.width;
@@ -278,33 +283,158 @@ export async function removeHangerOnly(originalBlob: Blob, steps: HangerSteps): 
       area.width / fit.scaleX, area.height / fit.scaleY,
     );
     const editedPixels = context.getImageData(0, 0, area.width, area.height).data;
-    draw(original, area, area.width, area.height);
+    draw(source, area, area.width, area.height);
     const patch = context.getImageData(0, 0, area.width, area.height);
-    blendHangerPixels(patch.data, editedPixels, hangerMask(area.width, area.height, local(hanger), local(protect)));
-
-    draw(original, whole, width, height);
-    context.putImageData(patch, area.x, area.y);
-    // Photos stay photos (a full-size phone picture as PNG would be tens of MB)
-    const type = originalBlob.type === 'image/png' ? 'image/png' : 'image/jpeg';
-    return await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(result => result ? resolve(result) : reject(new Error('Could not save the photo')), type, 0.95);
-    });
+    const mask = edit.mask(area.width, area.height, false);
+    if (edit.blanked && unfilledShare(editedPixels, mask) > 0.005) throw new Error(UNFILLED);
+    matchColour(editedPixels, patch.data, mask, area.width);
+    blendHangerPixels(patch.data, editedPixels, mask);
+    return patch;
   } finally {
-    original.close();
-    edited?.close();
+    edited.close();
   }
 }
 
-/** Erase/smooth tool: the original photo, with only the area the user painted taken from the AI edit. */
-export async function patchPaintedAreaOnly(originalBlob: Blob, editedBlob: Blob, maskBlob: Blob): Promise<Blob> {
-  const painted = await createImageBitmap(maskBlob);
+export interface HangerSteps {
+  /** Where the hanger is, and which labels/logos must stay original (boxes on the picture it is given). */
+  locate(photoDataUrl: string): Promise<{ hanger: GridBox[]; protect: GridBox[] }>;
+  /** The given area, which has the hanger blanked out, with those gaps filled in. */
+  erase(areaDataUrl: string, aspectRatio: AspectRatio): Promise<Blob>;
+}
+
+const boxesSize = (boxes: GridBox[]) => boxes.reduce((sum, b) => sum + (b.right - b.left) * (b.bottom - b.top), 0);
+
+/**
+ * Ghost mannequin: the original photo at full size, with only the hanger area
+ * taken from the AI edit. The AI is only ever shown the area around the hanger.
+ * The result is looked at once more, and a piece of hanger that is still there
+ * gets one more fill.
+ */
+export async function removeHangerOnly(originalBlob: Blob, steps: HangerSteps): Promise<Blob> {
+  // Decoded the way the browser shows it, so phone photos saved sideways are upright here
+  const original = await createImageBitmap(originalBlob);
   try {
-    return await patchOriginal(originalBlob, editedBlob, (width, height, read) => {
-      // A slight blur softens the brush edge so the repair blends into the real photo
-      const soften = Math.max(1, Math.round(Math.max(width, height) * 0.004));
-      return paintedMask(read(painted, `blur(${soften}px)`).data);
-    });
+    const { width, height } = original;
+    const { canvas: result, context: resultContext } = canvasOf(width, height);
+    resultContext.drawImage(original, 0, 0);
+    const { canvas: view, context: viewContext } = canvasOf();
+    const look = (from: { x: number; y: number; width: number; height: number }, longest: number) => {
+      [view.width, view.height] = shrink(from.width, from.height, longest);
+      viewContext.imageSmoothingQuality = 'high';
+      viewContext.drawImage(result, from.x, from.y, from.width, from.height, 0, 0, view.width, view.height);
+      return view.toDataURL('image/jpeg', 0.92);
+    };
+
+    const found = await steps.locate(look({ x: 0, y: 0, width, height }, 1536));
+    if (found.hanger.length === 0) throw new Error('No hanger was found in this photo, so it was left unchanged.');
+
+    const fillHanger = async (source: Source, hanger: GridBox[], protect: GridBox[]) => {
+      const area = hangerArea(width, height, hanger);
+      const local = (boxes: GridBox[]) => boxes.map(box => boxInArea(box, area, width, height));
+      const edit: AreaEdit = {
+        area,
+        blanked: true,
+        mask: (w, h, forFit) => hangerMask(w, h, local(hanger), forFit ? [] : local(protect)),
+        // Blank the hanger out before the AI sees the photo: it can only fill the gaps,
+        // so it has nothing to "remove" and no reason to move or redraw the garment.
+        prepare: (context, w, h) => {
+          const pad = Math.round(Math.max(w, h) * HANGER_PAD);
+          const sent = (box: GridBox, margin: number) => [
+            box.left / 1000 * w - margin, box.top / 1000 * h - margin,
+            (box.right - box.left) / 1000 * w + margin * 2, (box.bottom - box.top) / 1000 * h + margin * 2,
+          ] as const;
+          context.fillStyle = '#ff00ff';
+          for (const box of local(hanger)) context.fillRect(...sent(box, pad));
+          // Labels and logos stay visible so the fill is drawn around them, not over them
+          for (const box of local(protect)) {
+            const [x, y, bw, bh] = sent(box, 0);
+            context.drawImage(source, area.x + x / w * area.width, area.y + y / h * area.height,
+              bw / w * area.width, bh / h * area.height, x, y, bw, bh);
+          }
+        },
+        fill: (areaDataUrl, aspectRatio) => steps.erase(areaDataUrl, aspectRatio),
+      };
+      // The AI sometimes hands a blank back unfilled: ask once more before giving up
+      const patch = await editAreaOnly(source, edit).catch(error => {
+        if (error instanceof Error && error.message === UNFILLED) return editAreaOnly(source, edit);
+        throw error;
+      });
+      resultContext.putImageData(patch, area.x, area.y);
+      return area;
+    };
+
+    const area = await fillHanger(original, found.hanger, found.protect);
+    try {
+      const again = await steps.locate(look(area, 1024));
+      const onPhoto = (boxes: GridBox[]) => boxes.map(box => boxFromArea(box, area, width, height));
+      const left = onPhoto(again.hanger);
+      // Only a leftover piece: anything bigger than the hanger itself is a misreading of the result
+      if (left.length > 0 && boxesSize(left) <= boxesSize(found.hanger)) {
+        await fillHanger(result, left, [...found.protect, ...onPhoto(again.protect)]);
+      }
+    } catch (error) {
+      console.warn('Second hanger check did not finish; keeping the first result:', error);
+    }
+    return await savePhoto(result, originalBlob.type);
   } finally {
+    original.close();
+  }
+}
+
+/**
+ * Erase/smooth tool: the original photo at full size, with only the area the user
+ * painted taken from the AI edit. The AI is only shown the area around the paint.
+ * `repair` gets that area and its mask (white = painted) and returns the edit.
+ */
+export async function erasePaintedAreaOnly(
+  originalBlob: Blob,
+  maskBlob: Blob,
+  repair: (areaDataUrl: string, maskDataUrl: string) => Promise<Blob>,
+): Promise<Blob> {
+  // Both are decoded the way the browser shows them, so a phone photo saved sideways lines up with the paint
+  const [original, painted] = await Promise.all([createImageBitmap(originalBlob), createImageBitmap(maskBlob)]);
+  try {
+    const { width, height } = original;
+    const scaleX = painted.width / width, scaleY = painted.height / height;
+    const { canvas: maskCanvas, context: maskContext } = canvasOf();
+    const paintAt = (from: { x: number; y: number; width: number; height: number }, w: number, h: number, blur = 0) => {
+      maskCanvas.width = w;
+      maskCanvas.height = h;
+      maskContext.fillStyle = 'black';
+      maskContext.fillRect(0, 0, w, h);
+      maskContext.filter = blur ? `blur(${blur}px)` : 'none';
+      maskContext.drawImage(painted, from.x * scaleX, from.y * scaleY, from.width * scaleX, from.height * scaleY, 0, 0, w, h);
+      maskContext.filter = 'none';
+      return paintedMask(maskContext.getImageData(0, 0, w, h).data);
+    };
+
+    const size = 256;
+    const small = paintAt({ x: 0, y: 0, width, height }, size, size);
+    let left = size, top = size, right = -1, bottom = -1;
+    for (let p = 0; p < small.length; p++) {
+      if (small[p] === 0) continue;
+      const x = p % size, y = (p - x) / size;
+      if (x < left) left = x; if (x > right) right = x; if (y < top) top = y; if (y > bottom) bottom = y;
+    }
+    if (right < 0) throw new Error('Paint over the part you want to change first.');
+    const box = { left: left / size * 1000, top: top / size * 1000, right: (right + 1) / size * 1000, bottom: (bottom + 1) / size * 1000 };
+    const area = hangerArea(width, height, [box]);
+
+    const patch = await editAreaOnly(original, {
+      area,
+      // A slight blur softens the brush edge so the repair blends into the real photo
+      mask: (w, h, forFit) => paintAt(area, w, h, forFit ? 0 : Math.max(1, Math.round(Math.max(w, h) * 0.006))),
+      fill: (areaDataUrl, _ratio, w, h) => {
+        paintAt(area, w, h);
+        return repair(areaDataUrl, maskCanvas.toDataURL('image/png'));
+      },
+    });
+    const { canvas: result, context: resultContext } = canvasOf(width, height);
+    resultContext.drawImage(original, 0, 0);
+    resultContext.putImageData(patch, area.x, area.y);
+    return await savePhoto(result, originalBlob.type);
+  } finally {
+    original.close();
     painted.close();
   }
 }

@@ -10,6 +10,7 @@ mock.module('@/integrations/supabase/client', () => ({ supabase: {
   storage: { from: () => ({ upload: async () => ({ error: null }), getPublicUrl: (path: string) => ({ data: { publicUrl: `https://test.invalid/${path}` } }) }) },
 } }));
 mock.module('@/lib/white-background', () => ({ opaqueWhitePng: async (blob: Blob) => blob }));
+mock.module('@/lib/upright-photo', () => ({ uprightPhotoDataUrl: async () => 'data:image/jpeg;base64,YQ==' }));
 const { useBackgroundRemoval } = await import('../../../src/hooks/use-background-removal');
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; success.mockClear(); failure.mockClear(); });

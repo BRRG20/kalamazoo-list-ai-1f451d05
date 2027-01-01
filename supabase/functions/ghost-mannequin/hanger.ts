@@ -29,6 +29,8 @@ export async function fillHangerGaps(imageUrl: string, aspectRatio: string): Pro
 export async function locateHanger(imageUrl: string): Promise<{ hanger: GridBox[]; protect: GridBox[] }> {
   const stream = await streamResponse({
     model: 'openai/gpt-6-astra',
+    // Measuring boxes needs no long thinking: this halves the wait with the same boxes
+    reasoning: { effort: 'low' },
     input: [{
       role: 'user',
       content: [

@@ -4,6 +4,7 @@ export const WHITE_BACKGROUND_RULES = `CRITICAL CONSTRAINTS - DO NOT VIOLATE:
 - Preserve the garment and hanger exactly: shape, colour, texture, stitching, labels, and visible wear
 - Preserve full sharpness and detail: no blur, pixelation, smoothing, or invented detail
 - Replace ONLY the actual background with solid pure white (#FFFFFF, RGB 255,255,255, alpha 255)
+- A wall, floor, door or backdrop that is already off-white, cream, grey or textured is still background: it must become flat pure white too, with none of its texture, shading, marks or shadows left
 - Follow the exact garment silhouette, including irregular and concave edges
 - Replace background visible inside the hanger opening and real open gaps between sleeves, straps, legs, and the garment with the same pure white
 - Do not erase light-coloured fabric, lace, labels, garment interiors, or intentional garment details

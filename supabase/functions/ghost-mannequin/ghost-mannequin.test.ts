@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { blendHangerPixels, fitEdit, hangerArea, hangerMask, MAX_MISMATCH, paintedMask } from '../../../src/lib/hanger-patch';
+import { blendHangerPixels, boxFromArea, boxInArea, fitEdit, hangerArea, hangerMask, matchColour, MAX_MISMATCH, paintedMask, unfilledShare } from '../../../src/lib/hanger-patch';
 import { cleanBoxes, HANGER_FILL_PROMPT } from './prompts';
 
 const W = 200, H = 200;
@@ -97,5 +97,32 @@ describe('erase tool only changes the painted area', () => {
     const mask = new Uint8ClampedArray([0, 0, 0, 255, 255, 255, 255, 255]);
     blendHangerPixels(original, edited, paintedMask(mask));
     expect([...original]).toEqual([40, 40, 40, 255, 200, 200, 200, 255]);
+  });
+});
+
+describe('the fill blends into the real photo', () => {
+  test('a fill that came back a shade lighter is brought back to the photo\'s shade, and the photo itself is not touched', () => {
+    const S = 40;
+    const original = new Uint8ClampedArray(S * S * 4).fill(100);
+    const edited = new Uint8ClampedArray(S * S * 4).fill(112); // the AI made everything 12 lighter
+    const mask = new Float32Array(S * S);
+    for (let y = 15; y < 25; y++) for (let x = 15; x < 25; x++) mask[y * S + x] = 1;
+    matchColour(edited, original, mask, S);
+    expect(edited[(20 * S + 20) * 4]).toBe(100); // inside the fill: shade corrected
+    expect(original.every(v => v === 100)).toBe(true);
+  });
+
+  test('a leftover hanger piece found on the area is measured back onto the whole photo', () => {
+    const area = hangerArea(3024, 4032, [{ left: 375, top: 147, right: 625, bottom: 309 }]);
+    const box = { left: 400, top: 200, right: 450, bottom: 260 };
+    const back = boxFromArea(boxInArea(box, area, 3024, 4032), area, 3024, 4032);
+    for (const side of ['left', 'top', 'right', 'bottom'] as const) expect(back[side]).toBeCloseTo(box[side], 6);
+  });
+
+  test('an edit that leaves the blanked-out hanger area unfilled is noticed', () => {
+    const mask = new Float32Array([1, 1, 0, 0]);
+    const magenta = [255, 0, 255, 255], wall = [230, 228, 220, 255];
+    expect(unfilledShare(new Uint8ClampedArray([...magenta, ...wall, ...magenta, ...magenta]), mask)).toBe(0.5);
+    expect(unfilledShare(new Uint8ClampedArray([...wall, ...wall, ...magenta, ...magenta]), mask)).toBe(0);
   });
 });

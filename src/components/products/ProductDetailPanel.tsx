@@ -1154,12 +1154,14 @@ export function ProductDetailPanel({
                     await applyGhostMannequinBulk(imageUrls, batchId, async (originalUrl, newUrl) => {
                       const img = images.find(i => i.url === originalUrl);
                       if (img) {
-                        undoEntries.push({ imageId: img.id, originalUrl, newUrl });
                         setGhostProgress(prev => ({ ...prev, current: prev.current + 1 }));
-                        await supabase
+                        const { error } = await supabase
                           .from('images')
                           .update({ url: newUrl, thumb_url: null })
                           .eq('id', img.id);
+                        // Not saved means not done: the count and the message must say so
+                        if (error) throw error;
+                        undoEntries.push({ imageId: img.id, originalUrl, newUrl });
                         onUpdateImage(img.id, { url: newUrl, thumb_url: null } as any);
                       }
                     });

@@ -1,5 +1,6 @@
 # Current work
-- [x] Correct background-removal completion counts and await every image save.
-- [x] Reject incomplete white-background results; 13 tests, a simulated browser save-failure check, and a deployed sample check passed.
-- [x] Identify product card 4 from the default list order: M&S pink tie-dye T-shirt, five edited photo links.
-- [ ] Verify all five actual photos on product card 4 after retry: the available signed-in preview shows no batches, so the card cannot be opened in this test session. Existing product photos were not overwritten during testing.
+- [x] Ghost mannequin: smoother fill, second look for leftover hanger, refuse unfilled results, 3 photos at once in bulk, top-quality saving.
+- [x] Erase brush and background removal receive sideways phone photos upright.
+- [x] Background removal only opens the signed-in account's photos (re-tested).
+- [ ] Background removal often fails the quality check on real photos against an off-white wall (AI leaves the wall or redraws the garment). Waiting on the seller: rebuild it to keep real garment pixels and only whiten the background?
+- [ ] Erase brush: a small wall mark was not removed by the AI in 2 real-photo tries (photo otherwise untouched). Waiting on the seller's own try.

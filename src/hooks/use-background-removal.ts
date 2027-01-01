@@ -4,6 +4,17 @@ import { supabase } from '@/integrations/supabase/client';
 import { opaqueWhitePng } from '@/lib/white-background';
 import { removeHangerOnly } from '@/lib/hanger-patch';
 import { resolveImageUrl } from '@/lib/storage-url';
+import { uprightPhotoDataUrl } from '@/lib/upright-photo';
+
+/** Hanger removal is mostly waiting on the AI, so a few photos are worked on at once. */
+const PHOTOS_AT_ONCE = 3;
+
+/** The seller's own photo, upright, opened with their own access (a sideways phone photo would come back sideways). */
+async function photoForAi(imageUrl: string): Promise<string> {
+  const res = await fetch(await resolveImageUrl(imageUrl));
+  if (!res.ok) throw new Error(`Could not open the original photo (${res.status})`);
+  return uprightPhotoDataUrl(await res.blob());
+}
 
 export type ShadowType = 'none' | 'light' | 'medium' | 'harsh';
 
@@ -142,7 +153,7 @@ export function useBackgroundRemoval() {
               'apikey': import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
             },
             body: JSON.stringify({ 
-              imageUrl,
+              imageUrl: await photoForAi(imageUrl),
               secondPass: options.secondPass ?? false,
               shadow: options.shadow ?? 'none',
             }),
@@ -242,7 +253,7 @@ export function useBackgroundRemoval() {
     async (
       imageUrls: string[],
       batchId: string,
-      onImageProcessed?: (originalUrl: string, newUrl: string) => void
+      onImageProcessed?: (originalUrl: string, newUrl: string) => void | Promise<void>
     ): Promise<Map<string, string>> => {
       if (imageUrls.length === 0) return new Map();
 
@@ -250,6 +261,7 @@ export function useBackgroundRemoval() {
       setProgress({ current: 0, total: imageUrls.length, status: 'processing' });
 
       const results = new Map<string, string>();
+      const failedImages: number[] = [];
       processedImagesRef.current.clear();
 
       try {
@@ -263,44 +275,42 @@ export function useBackgroundRemoval() {
           throw new Error('No active session');
         }
 
-        for (let i = 0; i < imageUrls.length; i++) {
-          const url = imageUrls[i];
-          setProgress({
-            current: i,
-            total: imageUrls.length,
-            status: 'processing',
-          });
+        let next = 0;
+        let finished = 0;
+        const worker = async () => {
+          while (next < imageUrls.length) {
+            const i = next++;
+            const url = imageUrls[i];
+            try {
+              const edited = URL.createObjectURL(await hangerRemovedPhoto(url, session.access_token));
+              const newUrl = await uploadProcessedImage(edited, user.id, batchId).finally(() => URL.revokeObjectURL(edited));
+              // An uploaded file is not a saved product photo yet
+              await onImageProcessed?.(url, newUrl);
 
-          try {
-            const edited = URL.createObjectURL(await hangerRemovedPhoto(url, session.access_token));
-
-            setProgress({
-              current: i,
-              total: imageUrls.length,
-              status: 'uploading',
-            });
-
-            const newUrl = await uploadProcessedImage(edited, user.id, batchId).finally(() => URL.revokeObjectURL(edited));
-
-            processedImagesRef.current.set(url, {
-              originalUrl: url,
-              newUrl: newUrl,
-            });
-
-            results.set(url, newUrl);
-            onImageProcessed?.(url, newUrl);
-          } catch (err) {
-            console.error(`Failed to process ${url}:`, err);
+              processedImagesRef.current.set(url, { originalUrl: url, newUrl });
+              results.set(url, newUrl);
+            } catch (err) {
+              console.error(`Failed to process ${url}:`, err);
+              failedImages.push(i + 1);
+            }
+            finished++;
+            setProgress({ current: finished, total: imageUrls.length, status: 'processing' });
           }
-        }
+        };
+        await Promise.all(Array.from({ length: Math.min(PHOTOS_AT_ONCE, imageUrls.length) }, worker));
 
         setProgress({
           current: imageUrls.length,
           total: imageUrls.length,
-          status: 'complete',
+          status: failedImages.length ? 'error' : 'complete',
         });
 
-        toast.success(`Ghost mannequin applied to ${results.size} of ${imageUrls.length} images`);
+        const message = `Hanger removed from ${results.size} of ${imageUrls.length} photos`;
+        if (failedImages.length) {
+          toast.error(message, { description: `Not completed: photos ${failedImages.sort((a, b) => a - b).join(', ')} in this selection. Their originals were kept (no hanger found, or the edit did not line up).` });
+        } else {
+          toast.success(message);
+        }
         return results;
       } catch (error) {
         console.error('Bulk ghost mannequin failed:', error);
@@ -365,7 +375,7 @@ export function useBackgroundRemoval() {
                   'apikey': import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
                 },
                 body: JSON.stringify({ 
-                  imageUrl: url,
+                  imageUrl: await photoForAi(url),
                   secondPass: options.secondPass ?? false,
                   shadow: options.shadow ?? 'none',
                 }),

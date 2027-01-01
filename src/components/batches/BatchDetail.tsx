@@ -977,7 +977,6 @@ export function BatchDetail({
       const imgInfo = imageData.find(d => d.url === originalUrl);
       if (!imgInfo) return;
       
-      undoEntries.push({ imageId: imgInfo.id, originalUrl, newUrl });
       setGhostProgress(prev => ({ ...prev, current: prev.current + 1 }));
       
       const { error } = await supabase
@@ -985,7 +984,10 @@ export function BatchDetail({
         .update({ url: newUrl, thumb_url: null })
         .eq('id', imgInfo.id);
       
-      if (!error) {
+      // Not saved means not done: the count and the message must say so
+      if (error) throw error;
+      undoEntries.push({ imageId: imgInfo.id, originalUrl, newUrl });
+      {
         setProductImages(prev => {
           const updated = { ...prev };
           for (const productId of Object.keys(updated)) {

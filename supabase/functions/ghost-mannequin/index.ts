@@ -46,9 +46,7 @@ serve(async (req) => {
     }
 
     const location = await locateHanger(parsed.data.imageUrl);
-    if (location.hanger.length === 0) {
-      return json({ error: 'No hanger was found in this photo, so it was left unchanged.', success: false });
-    }
+    // An empty list is an answer too (the app says "no hanger found", and uses it to confirm the hanger is gone)
     return json({ hangerBoxes: location.hanger, protectBoxes: location.protect, success: true });
   } catch (error) {
     console.error('Error in ghost-mannequin function:', error);

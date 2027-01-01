@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { storeInlineImage } from '@/lib/store-inline-image';
-import { patchPaintedAreaOnly } from '@/lib/hanger-patch';
+import { erasePaintedAreaOnly } from '@/lib/hanger-patch';
 import { resolveImageUrl } from '@/lib/storage-url';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
@@ -29,31 +29,26 @@ export function usePrecisionErase(): UsePrecisionEraseReturn {
     setIsProcessing(true);
     
     try {
-      const { data, error } = await supabase.functions.invoke('precision-erase', {
-        body: { imageUrl, maskDataUrl, intensity, mode }
-      });
-
-      if (error) {
-        console.error('Precision erase error:', error);
-        toast.error('Failed to process image');
-        return null;
-      }
-
-      if (!data?.success || !data?.processedImageUrl) {
-        toast.error(data?.error || 'Failed to process image');
-        return null;
-      }
-
-      // Keep the real photo: only the painted area is taken from the AI edit
       const load = async (url: string) => {
         const res = await fetch(url);
         if (!res.ok) throw new Error(`Could not open the photo (${res.status})`);
         return res.blob();
       };
-      const patched = await patchPaintedAreaOnly(
+      // Keep the real photo: the AI only sees the area around the paint, and only the painted part is taken from its edit
+      const patched = await erasePaintedAreaOnly(
         await load(await resolveImageUrl(imageUrl)),
-        await load(data.processedImageUrl),
         await load(maskDataUrl),
+        async (areaDataUrl, areaMaskDataUrl) => {
+          const { data, error } = await supabase.functions.invoke('precision-erase', {
+            body: { imageUrl: areaDataUrl, maskDataUrl: areaMaskDataUrl, intensity, mode },
+          });
+          if (error) {
+            console.error('Precision erase error:', error);
+            throw new Error('Failed to process image');
+          }
+          if (!data?.success || !data?.processedImageUrl) throw new Error(data?.error || 'Failed to process image');
+          return load(data.processedImageUrl);
+        },
       );
       const patchedDataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
@@ -66,7 +61,7 @@ export function usePrecisionErase(): UsePrecisionEraseReturn {
       return await storeInlineImage(patchedDataUrl);
     } catch (err) {
       console.error('Precision erase exception:', err);
-      toast.error(err instanceof Error && err.message.includes('line up') ? err.message : 'Failed to process image');
+      toast.error(err instanceof Error && err.message ? err.message : 'Failed to process image');
       return null;
     } finally {
       setIsProcessing(false);
