@@ -1,206 +1,47 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { signImageUrl, signImageUrls } from "../_shared/storage-url.ts";
+import { signImageUrl } from "../_shared/storage-url.ts";
+import { generateChatCompletion, GatewayError } from "npm:@lovable.dev/ai-gateway@0.4.1";
+import type {} from "../_shared/ai-gateway/models.d.ts";
+import { backgroundRemovalPrompt, CLEANUP_PROMPT } from "./prompts.ts";
+import { createClient } from "npm:@supabase/supabase-js@2";
+import { z } from "npm:zod@3";
+import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
+const requestSchema = z.object({
+  imageUrl: z.string().min(1).refine(value => value.startsWith('https://') || value.startsWith('data:image/'), 'A valid image URL is required'),
+  secondPass: z.boolean().optional().default(false),
+  shadow: z.enum(['none', 'light', 'medium', 'harsh']).optional().default('none'),
+});
 
-interface RequestBody {
-  imageUrl: string;
-  secondPass?: boolean;
-  shadow?: 'none' | 'light' | 'medium' | 'harsh';
+async function editBackground(imageUrl: string, prompt: string): Promise<string> {
+  const data = await generateChatCompletion({
+    // This is the same model the gateway resolved the old preview alias to.
+    model: 'google/gemini-2.5-flash-image',
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'text', text: prompt },
+        { type: 'image_url', image_url: { url: imageUrl } },
+      ],
+    }],
+    modalities: ['image', 'text'],
+  });
+  const message = data.choices?.[0]?.message;
+  if (message?.refusal) throw new Error('The image could not be edited. Please try a different photo.');
+  const generatedImage = message?.images?.[0]?.image_url?.url;
+  if (!generatedImage) throw new Error('No edited image was returned. Your original photo is unchanged.');
+  return generatedImage;
 }
-
-const MAX_RETRIES = 3;
 
 async function processBackgroundRemoval(
-  imageUrl: string, 
-  apiKey: string,
-  addShadow: 'none' | 'light' | 'medium' | 'harsh' = 'none',
-  attempt: number = 1
+  imageUrl: string,
+  shadow: 'none' | 'light' | 'medium' | 'harsh' = 'none',
 ): Promise<string> {
-  const shadowInstruction = addShadow !== 'none' 
-    ? `After removing background, add a ${addShadow === 'light' ? 'subtle, soft' : addShadow === 'medium' ? 'moderate, natural' : 'strong, dramatic'} drop shadow at the bottom of the garment to give it depth and ground the product. The shadow should appear as if light is coming from above.`
-    : '';
-
-  // Critical orientation preservation instruction
-  const orientationLock = `CRITICAL CONSTRAINTS - DO NOT VIOLATE:
-- DO NOT rotate, flip, mirror, or change the orientation of the image in any way
-- DO NOT crop, resize, or change the aspect ratio or dimensions
-- Preserve the EXACT original orientation (if portrait/vertical, output must be portrait/vertical; if landscape/horizontal, output must be landscape/horizontal)
-- The subject position must remain exactly where it is in the frame
-- Preserve full sharpness and detail: no blur, no pixelation, no smoothing
-- ONLY remove the background pixels, replacing them with transparency`;
-
-  // Use slightly different prompts on retry to avoid repeated refusals
-  const prompts = [
-    `${orientationLock}
-
-Remove the background from this image. Replace all background pixels with full transparency (alpha=0). Keep only the clothing/garment and any hanger. Output as transparent PNG. ${shadowInstruction}`,
-    `${orientationLock}
-
-Make the background fully transparent. Keep only the clothing item visible. Do not transform the image in any way. Return the edited PNG image with transparency. ${shadowInstruction}`,
-    `${orientationLock}
-
-Background removal only: Replace non-clothing pixels with transparency. The garment must remain exactly as positioned. Export as transparent PNG. ${shadowInstruction}`
-  ];
-
-  const promptText = prompts[Math.min(attempt - 1, prompts.length - 1)];
-
-  const response = await fetch('https://ai.gateway.lovable.dev/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: 'google/gemini-2.5-flash-image-preview',
-      messages: [
-        {
-          role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: promptText
-            },
-            {
-              type: 'image_url',
-              image_url: {
-                url: imageUrl
-              }
-            }
-          ]
-        }
-      ],
-      modalities: ['image', 'text']
-    }),
-  });
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    console.error(`AI API error (attempt ${attempt}):`, response.status, errorText);
-    throw new Error(`AI processing failed (${response.status}): ${errorText}`);
-  }
-
-  const data = await response.json();
-  console.log(`AI response structure (attempt ${attempt}):`, JSON.stringify({
-    hasChoices: !!data.choices,
-    choicesLength: data.choices?.length,
-    hasMessage: !!data.choices?.[0]?.message,
-    hasImages: !!data.choices?.[0]?.message?.images,
-    imagesLength: data.choices?.[0]?.message?.images?.length,
-    textContent: data.choices?.[0]?.message?.content?.substring?.(0, 100)
-  }));
-  
-  // Try multiple paths to find the image
-  let generatedImage = data.choices?.[0]?.message?.images?.[0]?.image_url?.url;
-  
-  // Alternative path: sometimes image might be in a different structure
-  if (!generatedImage && data.choices?.[0]?.message?.images?.[0]?.url) {
-    generatedImage = data.choices[0].message.images[0].url;
-  }
-  
-  // Another alternative: base64 directly
-  if (!generatedImage && data.choices?.[0]?.message?.images?.[0]) {
-    const img = data.choices[0].message.images[0];
-    if (typeof img === 'string' && img.startsWith('data:')) {
-      generatedImage = img;
-    }
-  }
-  
-  if (!generatedImage) {
-    console.error(`No image found in response (attempt ${attempt}). Full response:`, JSON.stringify(data).substring(0, 500));
-    
-    // Retry if we haven't exhausted attempts
-    if (attempt < MAX_RETRIES) {
-      console.log(`Retrying background removal (attempt ${attempt + 1})...`);
-      await new Promise(resolve => setTimeout(resolve, 1500)); // Wait 1.5 seconds before retry
-      return processBackgroundRemoval(imageUrl, apiKey, addShadow, attempt + 1);
-    }
-    
-    throw new Error('No processed image returned from AI after retries');
-  }
-
-  return generatedImage;
+  return editBackground(imageUrl, backgroundRemovalPrompt(shadow));
 }
 
-async function cleanupPass(imageUrl: string, apiKey: string): Promise<string> {
-  console.log('Running cleanup second pass...');
-  
-  const response = await fetch('https://ai.gateway.lovable.dev/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: 'google/gemini-2.5-flash-image-preview',
-      messages: [
-        {
-          role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: `Clean up this product image that has had background removal applied.
-
-CRITICAL - DO NOT VIOLATE:
-- DO NOT rotate, flip, mirror, or change the orientation
-- DO NOT crop, resize, or change aspect ratio or dimensions
-- Preserve EXACT original orientation and subject position
-- Preserve full sharpness: no blur, no pixelation, no smoothing
-
-CLEANUP REQUIREMENTS:
-1. Find and remove ANY remaining background artifacts, stray pixels, or gray/white patches
-2. The area inside the hanger opening should be 100% transparent
-3. Clean up any rough or jagged edges on the clothing and hanger
-4. Remove any halos, fringes, or semi-transparent areas around the edges
-5. Ensure ALL areas that should be transparent are fully transparent (alpha = 0)
-6. Keep the existing drop shadow if present
-7. Do not alter the clothing or hanger itself - only clean the edges and remove background remnants
-
-Output the cleaned product image with perfect transparency where the background should be.`
-            },
-            {
-              type: 'image_url',
-              image_url: {
-                url: imageUrl
-              }
-            }
-          ]
-        }
-      ],
-      modalities: ['image', 'text']
-    }),
-  });
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Cleanup pass failed (${response.status}): ${errorText}`);
-  }
-
-  const data = await response.json();
-  
-  // Try multiple paths to find the image
-  let generatedImage = data.choices?.[0]?.message?.images?.[0]?.image_url?.url;
-  
-  if (!generatedImage && data.choices?.[0]?.message?.images?.[0]?.url) {
-    generatedImage = data.choices[0].message.images[0].url;
-  }
-  
-  if (!generatedImage && data.choices?.[0]?.message?.images?.[0]) {
-    const img = data.choices[0].message.images[0];
-    if (typeof img === 'string' && img.startsWith('data:')) {
-      generatedImage = img;
-    }
-  }
-  
-  if (!generatedImage) {
-    console.error('Cleanup pass: No image in response:', JSON.stringify(data).substring(0, 500));
-    throw new Error('No processed image returned from cleanup pass');
-  }
-
-  return generatedImage;
+async function cleanupPass(imageUrl: string): Promise<string> {
+  return editBackground(imageUrl, CLEANUP_PROMPT);
 }
 
 serve(async (req) => {
@@ -210,12 +51,23 @@ serve(async (req) => {
   }
 
   try {
-    const LOVABLE_API_KEY = Deno.env.get('LOVABLE_API_KEY');
-    if (!LOVABLE_API_KEY) {
-      throw new Error('LOVABLE_API_KEY is not configured');
+    const authorization = req.headers.get('Authorization');
+    const client = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, {
+      global: { headers: { Authorization: authorization || '' } },
+    });
+    const { data: { user }, error: authError } = await client.auth.getUser();
+    if (!user || authError) {
+      return new Response(JSON.stringify({ error: 'Please sign in before editing images.', success: false }), {
+        status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
     }
-
-    const { imageUrl: rawImageUrl, secondPass = false, shadow = 'none' }: RequestBody = await req.json();
+    const parsed = requestSchema.safeParse(await req.json());
+    if (!parsed.success) {
+      return new Response(JSON.stringify({ error: 'Invalid background-removal options.', details: parsed.error.flatten(), success: false }), {
+        status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+    const { imageUrl: rawImageUrl, secondPass, shadow } = parsed.data;
     // Private bucket: give the AI a signed link it can actually open
     const imageUrl = await signImageUrl(rawImageUrl);
     
@@ -230,13 +82,13 @@ serve(async (req) => {
     });
 
     // First pass - remove background (with shadow if requested)
-    let processedImage = await processBackgroundRemoval(imageUrl, LOVABLE_API_KEY, shadow);
+    let processedImage = await processBackgroundRemoval(imageUrl, shadow);
     console.log('First pass complete');
 
     // Second pass - cleanup for better edge quality
     if (secondPass) {
       try {
-        processedImage = await cleanupPass(processedImage, LOVABLE_API_KEY);
+        processedImage = await cleanupPass(processedImage);
         console.log('Cleanup pass complete');
       } catch (cleanupError) {
         console.error('Cleanup pass failed, using first pass result:', cleanupError);
@@ -254,16 +106,18 @@ serve(async (req) => {
   } catch (error) {
     console.error('Error in remove-background function:', error);
     
-    const errorMessage = error instanceof Error ? error.message : 'Background removal failed';
+    const errorMessage = error instanceof GatewayError
+      ? `Image editing could not finish (${error.code}). Your original photo is unchanged.`
+      : error instanceof Error ? error.message : 'Background removal failed';
     
     // Check for rate limit or credit errors
-    if (errorMessage.includes('429')) {
+    if (error instanceof GatewayError && error.httpStatus === 429) {
       return new Response(JSON.stringify({ error: 'Rate limit exceeded. Please try again later.', success: false }), {
         status: 429,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
-    if (errorMessage.includes('402')) {
+    if (error instanceof GatewayError && error.httpStatus === 402) {
       return new Response(JSON.stringify({ error: 'AI credits exhausted. Please add credits to continue.', success: false }), {
         status: 402,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -272,9 +126,10 @@ serve(async (req) => {
     
     return new Response(JSON.stringify({ 
       error: errorMessage,
-      success: false 
+      success: false,
+      fallback: true
     }), {
-      status: 500,
+      status: 200,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
   }

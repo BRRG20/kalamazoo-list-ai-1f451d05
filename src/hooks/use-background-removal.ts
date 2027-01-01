@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
+import { opaqueWhitePng } from '@/lib/white-background';
 
 export type ShadowType = 'none' | 'light' | 'medium' | 'harsh';
 
@@ -30,7 +31,8 @@ export function useBackgroundRemoval() {
   const uploadProcessedImage = async (
     base64Data: string,
     userId: string,
-    batchId: string
+    batchId: string,
+    whiteBackground = false
   ): Promise<string> => {
     let blob: Blob;
     if (base64Data.startsWith('data:')) {
@@ -48,6 +50,8 @@ export function useBackgroundRemoval() {
       if (!res.ok) throw new Error(`Could not download the edited image (${res.status})`);
       blob = await res.blob();
     }
+
+    if (whiteBackground) blob = await opaqueWhitePng(blob);
 
     const fileName = `bg-removed-${Date.now()}-${Math.random().toString(36).substring(7)}.png`;
     const filePath = `${userId}/${batchId || 'edits'}/${fileName}`;
@@ -100,6 +104,7 @@ export function useBackgroundRemoval() {
             headers: {
               'Content-Type': 'application/json',
               'Authorization': `Bearer ${session.access_token}`,
+              'apikey': import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
             },
             body: JSON.stringify({ 
               imageUrl,
@@ -123,7 +128,7 @@ export function useBackgroundRemoval() {
         setProgress({ current: 0, total: 1, status: 'uploading' });
 
         // Upload the base64 image to storage
-        const newUrl = await uploadProcessedImage(data.processedImageUrl, user.id, batchId);
+        const newUrl = await uploadProcessedImage(data.processedImageUrl, user.id, batchId, true);
 
         // Store original URL for undo
         processedImagesRef.current.set(imageUrl, {
@@ -363,6 +368,7 @@ export function useBackgroundRemoval() {
                 headers: {
                   'Content-Type': 'application/json',
                   'Authorization': `Bearer ${session.access_token}`,
+                  'apikey': import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
                 },
                 body: JSON.stringify({ 
                   imageUrl: url,
@@ -392,7 +398,7 @@ export function useBackgroundRemoval() {
             });
 
             // Upload the base64 image to storage
-            const newUrl = await uploadProcessedImage(data.processedImageUrl, user.id, batchId);
+            const newUrl = await uploadProcessedImage(data.processedImageUrl, user.id, batchId, true);
 
             // Store original URL for undo
             processedImagesRef.current.set(url, {
