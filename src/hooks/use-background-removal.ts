@@ -2,6 +2,8 @@ import { useState, useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import { opaqueWhitePng } from '@/lib/white-background';
+import { patchHangerOnly, type GridBox } from '@/lib/hanger-patch';
+import { resolveImageUrl } from '@/lib/storage-url';
 
 export type ShadowType = 'none' | 'light' | 'medium' | 'harsh';
 
@@ -32,7 +34,8 @@ export function useBackgroundRemoval() {
     base64Data: string,
     userId: string,
     batchId: string,
-    whiteBackground = false
+    whiteBackground = false,
+    hangerPatch?: { originalUrl: string; hanger: GridBox[]; protect: GridBox[] }
   ): Promise<string> => {
     let blob: Blob;
     if (base64Data.startsWith('data:')) {
@@ -52,6 +55,13 @@ export function useBackgroundRemoval() {
     }
 
     if (whiteBackground) blob = await opaqueWhitePng(blob);
+
+    if (hangerPatch) {
+      // Ghost mannequin: keep the real photo and take only the hanger area from the edit
+      const originalRes = await fetch(await resolveImageUrl(hangerPatch.originalUrl));
+      if (!originalRes.ok) throw new Error(`Could not open the original photo (${originalRes.status})`);
+      blob = await patchHangerOnly(await originalRes.blob(), blob, hangerPatch.hanger, hangerPatch.protect);
+    }
 
     const fileName = `bg-removed-${Date.now()}-${Math.random().toString(36).substring(7)}.png`;
     const filePath = `${userId}/${batchId || 'edits'}/${fileName}`;
@@ -198,7 +208,7 @@ export function useBackgroundRemoval() {
 
         setProgress({ current: 0, total: 1, status: 'uploading' });
 
-        const newUrl = await uploadProcessedImage(data.processedImageUrl, user.id, batchId);
+        const newUrl = await uploadProcessedImage(data.processedImageUrl, user.id, batchId, false, { originalUrl: imageUrl, hanger: data.hangerBoxes ?? [], protect: data.protectBoxes ?? [] });
 
         processedImagesRef.current.set(imageUrl, {
           originalUrl: imageUrl,
@@ -288,7 +298,7 @@ export function useBackgroundRemoval() {
               status: 'uploading',
             });
 
-            const newUrl = await uploadProcessedImage(data.processedImageUrl, user.id, batchId);
+            const newUrl = await uploadProcessedImage(data.processedImageUrl, user.id, batchId, false, { originalUrl: url, hanger: data.hangerBoxes ?? [], protect: data.protectBoxes ?? [] });
 
             processedImagesRef.current.set(url, {
               originalUrl: url,

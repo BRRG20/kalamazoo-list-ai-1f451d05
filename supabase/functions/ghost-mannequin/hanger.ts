@@ -1,0 +1,48 @@
+import { generateChatCompletion, streamResponse } from "npm:@lovable.dev/ai-gateway@0.4.1";
+import type {} from "../_shared/ai-gateway/models.d.ts";
+import { cleanBoxes, GridBox, HANGER_EDIT_PROMPT, HANGER_LOCATE_PROMPT, HANGER_LOCATE_SCHEMA } from "./prompts.ts";
+
+/** Ask the image model for the photo with the hanger erased. */
+export async function eraseHanger(imageUrl: string): Promise<string> {
+  const data = await generateChatCompletion({
+    // Same model the gateway resolved the retired preview alias to.
+    model: 'google/gemini-2.5-flash-image',
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'text', text: HANGER_EDIT_PROMPT },
+        { type: 'image_url', image_url: { url: imageUrl } },
+      ],
+    }],
+    modalities: ['image', 'text'],
+  });
+  const message = data.choices?.[0]?.message;
+  if (message?.refusal) throw new Error('The image could not be edited. Your original photo is unchanged.');
+  const edited = message?.images?.[0]?.image_url?.url;
+  if (!edited) throw new Error('No edited image was returned. Your original photo is unchanged.');
+  return edited;
+}
+
+/** Find where the hanger is, and which labels/logos must never be touched. */
+export async function locateHanger(imageUrl: string): Promise<{ hanger: GridBox[]; protect: GridBox[] }> {
+  const stream = await streamResponse({
+    model: 'openai/gpt-6-astra',
+    input: [{
+      role: 'user',
+      content: [
+        { type: 'input_text', text: HANGER_LOCATE_PROMPT },
+        { type: 'input_image', image_url: imageUrl, detail: 'high' },
+      ],
+    }],
+    text: { format: { type: 'json_schema', name: 'hanger_location', schema: HANGER_LOCATE_SCHEMA, strict: true } },
+  });
+  let text = '';
+  let completed = false;
+  for await (const event of stream) {
+    if (event.type === 'response.output_text.delta') text += event.delta;
+    if (event.type === 'response.completed') completed = true;
+  }
+  if (!completed) throw new Error('The hanger could not be located. Your original photo is unchanged.');
+  const parsed = JSON.parse(text);
+  return { hanger: cleanBoxes(parsed.hanger), protect: cleanBoxes(parsed.protect) };
+}

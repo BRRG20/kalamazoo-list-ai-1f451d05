@@ -9,7 +9,8 @@
     "build:dev": "vite build --mode development",
     "lint": "eslint .",
     "preview": "vite preview",
-    "test:background-removal": "bun test supabase/functions/remove-background/background-removal.test.ts"
+    "test:background-removal": "bun test supabase/functions/remove-background/background-removal.test.ts",
+    "test:ghost-mannequin": "bun test supabase/functions/ghost-mannequin/ghost-mannequin.test.ts"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
