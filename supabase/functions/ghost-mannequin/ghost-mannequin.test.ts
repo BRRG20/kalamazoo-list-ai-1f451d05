@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { blendHangerPixels, boxFromArea, boxInArea, fitEdit, hangerArea, hangerMask, matchColour, MAX_MISMATCH, paintedMask, unfilledShare } from '../../../src/lib/hanger-patch';
+import { blendHangerPixels, boxFromArea, boxInArea, fitEdit, hangerArea, hangerMask, hangerShape, plainPart, shapeMask, wallSide, matchColour, MAX_MISMATCH, paintedMask, unfilledShare } from '../../../src/lib/hanger-patch';
+import { fillFromSurroundings } from '../../../src/lib/inpaint';
 import { cleanBoxes, cleanGarment, HANGER_FILL_PROMPT, hangerFillPrompt } from './prompts';
 
 const W = 200, H = 200;
@@ -132,5 +133,107 @@ describe('the fill blends into the real photo', () => {
     const magenta = [255, 0, 255, 255], wall = [230, 228, 220, 255];
     expect(unfilledShare(new Uint8ClampedArray([...magenta, ...wall, ...magenta, ...magenta]), mask)).toBe(0.5);
     expect(unfilledShare(new Uint8ClampedArray([...wall, ...wall, ...magenta, ...magenta]), mask)).toBe(0);
+  });
+});
+
+describe('hanger outline: only the hanger itself may be replaced', () => {
+  const W = 100, H = 100;
+  const flat = (r: number, g: number, b: number) => {
+    const pixels = new Uint8ClampedArray(W * H * 4);
+    for (let p = 0; p < W * H; p++) pixels.set([r, g, b, 255], p * 4);
+    return pixels;
+  };
+  const paint = (pixels: Uint8ClampedArray, x0: number, y0: number, x1: number, y1: number, colour: number[]) => {
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) pixels.set([...colour, 255], (y * W + x) * 4);
+  };
+  const PINK = [205, 35, 150];
+  const box = [{ left: 200, top: 200, right: 800, bottom: 600 }];
+  const at = (x: number, y: number) => y * W + x;
+
+  test('fabric next to the hanger inside the located box stays original', () => {
+    const original = flat(120, 120, 120), marked = flat(120, 120, 120);
+    paint(marked, 30, 38, 70, 42, PINK); // the hanger bar
+    const shape = hangerShape(original, marked, hangerMask(W, H, box, []), W, H)!;
+    const mask = shapeMask(shape, W, H);
+    expect(mask[at(50, 40)]).toBe(1); // on the bar
+    expect(mask[at(50, 52)]).toBe(0); // fabric inside the same box
+    expect(mask[at(50, 25)]).toBe(0);
+    const photo = flat(120, 120, 120);
+    blendHangerPixels(photo, flat(0, 0, 0), mask);
+    expect(photo[at(50, 52) * 4]).toBe(120);
+    expect(photo[at(50, 40) * 4]).toBe(0);
+  });
+
+  test('pink paint outside the located box and clothing that was already pink are ignored', () => {
+    const original = flat(120, 120, 120), marked = flat(120, 120, 120);
+    paint(original, 30, 50, 70, 56, PINK); // a pink stripe on the garment
+    paint(marked, 30, 50, 70, 56, PINK);
+    paint(marked, 30, 38, 70, 42, PINK); // the hanger bar
+    paint(marked, 80, 85, 95, 95, PINK); // stray paint far from the hanger
+    const mask = shapeMask(hangerShape(original, marked, hangerMask(W, H, box, []), W, H)!, W, H);
+    expect(mask[at(50, 53)]).toBe(0);
+    expect(mask[at(88, 90)]).toBe(0);
+    expect(mask[at(50, 40)]).toBe(1);
+  });
+
+  test('no outline, or one covering much of the picture, is refused', () => {
+    const original = flat(120, 120, 120);
+    expect(hangerShape(original, flat(120, 120, 120), hangerMask(W, H, box, []), W, H)).toBeNull();
+    const all = [{ left: 0, top: 0, right: 1000, bottom: 1000 }];
+    expect(hangerShape(original, flat(205, 35, 150), hangerMask(W, H, all, []), W, H)).toBeNull();
+  });
+});
+
+describe('hanger over a plain wall is closed with the photo\'s own pixels', () => {
+  const W = 60, H = 60;
+  // Top half light wall, bottom half dark-and-light stripes
+  const photo = () => {
+    const pixels = new Uint8ClampedArray(W * H * 4);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const tone = y < 30 ? 240 : (Math.floor(y / 3) % 2 ? 20 : 230);
+      pixels.set([tone, tone, tone, 255], (y * W + x) * 4);
+    }
+    return pixels;
+  };
+  const bar = (y0: number, y1: number) => {
+    const blank = new Uint8Array(W * H);
+    for (let y = y0; y < y1; y++) for (let x = 10; x < 50; x++) blank[y * W + x] = 1;
+    return blank;
+  };
+
+  test('a bar over the wall counts as plain, a bar across stripes does not', () => {
+    const wall = plainPart(photo(), bar(8, 12), W, H);
+    expect(wall[10 * W + 30]).toBe(1);
+    const stripes = plainPart(photo(), bar(44, 48), W, H);
+    expect(stripes[45 * W + 30]).toBe(0);
+  });
+
+  test('the fill only uses colours that are already in the photo and touches nothing else', () => {
+    const pixels = photo(), before = photo(), blank = bar(8, 12);
+    for (let p = 0; p < blank.length; p++) if (blank[p]) pixels.set([255, 0, 255, 255], p * 4);
+    const left = fillFromSurroundings(pixels, blank, W, H);
+    expect(left.some(value => value === 1)).toBe(false);
+    for (let p = 0; p < blank.length; p++) {
+      if (blank[p]) expect(pixels[p * 4]).toBe(240); // wall tone, copied from next to it
+      else expect(pixels[p * 4]).toBe(before[p * 4]);
+    }
+  });
+});
+
+describe('hanger sticking out beside the garment', () => {
+  const W = 80, H = 80, WALL = [240, 240, 240];
+  // Left 60 columns wall, right 20 columns dark garment
+  const pixels = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) pixels.set(x < 60 ? [...WALL, 255] : [30, 30, 60, 255], (y * W + x) * 4);
+  const block = (x0: number, x1: number) => {
+    const blank = new Uint8Array(W * H);
+    for (let y = 36; y < 44; y++) for (let x = x0; x < x1; x++) blank[y * W + x] = 1;
+    return blank;
+  };
+
+  test('mostly wall around it: the wall is behind it; mostly garment around it: it is not wall', () => {
+    const beside = block(44, 60), across = block(64, 80);
+    expect(wallSide(pixels, beside, beside, WALL, W, H)[40 * W + 50]).toBe(1);
+    expect(wallSide(pixels, across, across, WALL, W, H)[40 * W + 72]).toBe(0);
   });
 });

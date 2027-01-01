@@ -6,6 +6,7 @@ export const HANGER_FILL_PROMPT = `This is part of a real product photo for resa
 
 THE ONLY ALLOWED CHANGE:
 - Fill ONLY the magenta blocks with what really belongs behind them: continue the background and the garment's fabric and edges from the pixels right next to each block, with the same colour, weave, texture, wear, lighting and focus.
+- Never invent anything: no new seam, neckline, trim, stripe, line, label, button, fold, shadow or colour that is not already visible right next to the block. A pattern or stripe only continues across a block when it visibly runs into it.
 - Do not draw a hanger, hook, body, mannequin or anything that is not in the photo.
 
 EVERYTHING ELSE MUST STAY IDENTICAL:
@@ -15,6 +16,9 @@ EVERYTHING ELSE MUST STAY IDENTICAL:
 - Do not touch any text, label, tag, logo, print, graphic or embroidery. Never rewrite lettering.
 
 Return the photo at the same framing with only the magenta blocks filled and no magenta left.`;
+
+// Used only to trace the hanger's exact outline: the painted picture is never shown or saved.
+export const HANGER_MARK_PROMPT = `This is part of a real product photo. Paint every visible part of the clothes hanger (the thin metal hook at the top, bar, arms, clips) in flat solid pure magenta (#FF00FF), exactly covering the hanger's own shape and nothing more. Do not paint the garment, its label or the background. If no hanger is visible, paint nothing. Do not add, draw or complete any hanger part that is not visible in the photo. Change nothing else: every other pixel stays identical, same framing, no move, zoom or crop.`;
 
 /** Letters, digits and plain punctuation only, so a description can never carry instructions of its own. */
 export function cleanGarment(value: unknown): string {

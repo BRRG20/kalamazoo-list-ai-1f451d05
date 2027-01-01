@@ -118,6 +118,11 @@ export function useBackgroundRemoval() {
         const data = await ask({ step: 'locate', imageUrl: photo });
         return { hanger: data.hangerBoxes ?? [], protect: data.protectBoxes ?? [], garment: data.garment };
       },
+      mark: async (area, aspectRatio) => {
+        const data = await ask({ step: 'mark', imageUrl: area, aspectRatio });
+        if (!data.processedImageUrl) throw new Error('No processed image returned');
+        return (await fetch(data.processedImageUrl)).blob();
+      },
       erase: async (area, aspectRatio, garment) => {
         const data = await ask({ step: 'erase', imageUrl: area, aspectRatio, garment });
         if (!data.processedImageUrl) throw new Error('No processed image returned');

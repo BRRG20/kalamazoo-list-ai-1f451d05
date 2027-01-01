@@ -3,18 +3,21 @@ import { GatewayError } from "npm:@lovable.dev/ai-gateway@0.4.1";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
 import { z } from "npm:zod@3";
-import { fillHangerGaps, locateHanger } from "./hanger.ts";
+import { fillHangerGaps, locateHanger, markHanger } from "./hanger.ts";
 
 // The app sends the photo itself (already turned upright), in two steps:
 // "locate" finds the hanger on the whole photo, "erase" fills the blanked-out hanger
 // gaps in the area around it.
 const photo = z.string().startsWith('data:image/').max(12_000_000);
+const aspectRatio = z.enum(['1:1', '3:4', '4:3', '2:3', '3:2', '4:5', '5:4', '9:16', '16:9']);
 const requestSchema = z.discriminatedUnion('step', [
   z.object({ step: z.literal('locate'), imageUrl: photo }),
+  // "mark" paints the hanger pink so the app can trace its exact outline; that picture is never saved
+  z.object({ step: z.literal('mark'), imageUrl: photo, aspectRatio }),
   z.object({
     step: z.literal('erase'),
     imageUrl: photo,
-    aspectRatio: z.enum(['1:1', '3:4', '4:3', '2:3', '3:2', '4:5', '5:4', '9:16', '16:9']),
+    aspectRatio,
     // What the item is (from the locate step), so the fill is that garment and not a guess
     garment: z.string().max(300).optional(),
   }),
@@ -45,6 +48,10 @@ serve(async (req) => {
     if (parsed.data.step === 'erase') {
       const processedImageUrl = await fillHangerGaps(parsed.data.imageUrl, parsed.data.aspectRatio, parsed.data.garment);
       return json({ processedImageUrl, success: true });
+    }
+
+    if (parsed.data.step === 'mark') {
+      return json({ processedImageUrl: await markHanger(parsed.data.imageUrl, parsed.data.aspectRatio), success: true });
     }
 
     const location = await locateHanger(parsed.data.imageUrl);

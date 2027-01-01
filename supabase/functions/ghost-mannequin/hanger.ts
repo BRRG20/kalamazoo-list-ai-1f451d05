@@ -1,16 +1,25 @@
 import { generateChatCompletion, streamResponse } from "npm:@lovable.dev/ai-gateway@0.4.1";
 import type {} from "../_shared/ai-gateway/models.d.ts";
-import { cleanBoxes, cleanGarment, GridBox, hangerFillPrompt, HANGER_LOCATE_PROMPT, HANGER_LOCATE_SCHEMA } from "./prompts.ts";
+import { cleanBoxes, cleanGarment, GridBox, hangerFillPrompt, HANGER_LOCATE_PROMPT, HANGER_MARK_PROMPT, HANGER_LOCATE_SCHEMA } from "./prompts.ts";
 
 /** Ask the image model to fill the blanked-out hanger gaps. */
-export async function fillHangerGaps(imageUrl: string, aspectRatio: string, garment?: string): Promise<string> {
+export function fillHangerGaps(imageUrl: string, aspectRatio: string, garment?: string): Promise<string> {
+  return editArea(hangerFillPrompt(garment), imageUrl, aspectRatio);
+}
+
+/** Ask the image model to paint the hanger pink, so the app can trace its exact outline. */
+export function markHanger(imageUrl: string, aspectRatio: string): Promise<string> {
+  return editArea(HANGER_MARK_PROMPT, imageUrl, aspectRatio);
+}
+
+async function editArea(prompt: string, imageUrl: string, aspectRatio: string): Promise<string> {
   const data = await generateChatCompletion({
     // Same model the gateway resolved the retired preview alias to.
     model: 'google/gemini-2.5-flash-image',
     messages: [{
       role: 'user',
       content: [
-        { type: 'text', text: hangerFillPrompt(garment) },
+        { type: 'text', text: prompt },
         { type: 'image_url', image_url: { url: imageUrl } },
       ],
     }],
