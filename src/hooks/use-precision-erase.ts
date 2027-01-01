@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { storeInlineImage } from '@/lib/store-inline-image';
+import { patchPaintedAreaOnly } from '@/lib/hanger-patch';
+import { resolveImageUrl } from '@/lib/storage-url';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 
@@ -42,11 +44,29 @@ export function usePrecisionErase(): UsePrecisionEraseReturn {
         return null;
       }
 
+      // Keep the real photo: only the painted area is taken from the AI edit
+      const load = async (url: string) => {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`Could not open the photo (${res.status})`);
+        return res.blob();
+      };
+      const patched = await patchPaintedAreaOnly(
+        await load(await resolveImageUrl(imageUrl)),
+        await load(data.processedImageUrl),
+        await load(maskDataUrl),
+      );
+      const patchedDataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as string);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(patched);
+      });
+
       // Never save a whole image inline in the database - put it in storage
-      return await storeInlineImage(data.processedImageUrl);
+      return await storeInlineImage(patchedDataUrl);
     } catch (err) {
       console.error('Precision erase exception:', err);
-      toast.error('Failed to process image');
+      toast.error(err instanceof Error && err.message.includes('line up') ? err.message : 'Failed to process image');
       return null;
     } finally {
       setIsProcessing(false);

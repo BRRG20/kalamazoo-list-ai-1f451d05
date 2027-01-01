@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { blendHangerPixels, hangerMask } from '../../../src/lib/hanger-patch';
+import { blendHangerPixels, hangerMask, paintedMask } from '../../../src/lib/hanger-patch';
 import { cleanBoxes, HANGER_EDIT_PROMPT } from './prompts';
 
 const W = 200, H = 200;
@@ -41,5 +41,15 @@ describe('ghost mannequin only changes the hanger area', () => {
     expect(HANGER_EDIT_PROMPT).toContain('Remove ONLY the clothes hanger');
     expect(HANGER_EDIT_PROMPT).toContain('Do not crop, zoom, rotate, shift');
     expect(HANGER_EDIT_PROMPT).toContain('Never rewrite lettering');
+  });
+});
+
+describe('erase tool only changes the painted area', () => {
+  test('unpainted (black) pixels stay exactly as photographed; painted (white) pixels use the repair', () => {
+    const original = new Uint8ClampedArray([40, 40, 40, 255, 40, 40, 40, 255]);
+    const edited = new Uint8ClampedArray([200, 200, 200, 255, 200, 200, 200, 255]);
+    const mask = new Uint8ClampedArray([0, 0, 0, 255, 255, 255, 255, 255]);
+    blendHangerPixels(original, edited, paintedMask(mask));
+    expect([...original]).toEqual([40, 40, 40, 255, 200, 200, 200, 255]);
   });
 });
